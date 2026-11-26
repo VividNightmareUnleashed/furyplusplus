@@ -100,6 +100,7 @@ namespace FuryPlusPlus {
         }
 
         internal static void RunPrefix(object __0) {
+            ModuleRegistry.ResetStats();
             foreach (var hook in Hooks) {
                 hook.Fired = false;
                 hook.Broken = false;

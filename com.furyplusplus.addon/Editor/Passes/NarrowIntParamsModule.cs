@@ -8,41 +8,28 @@ using VRC.SDK3.Avatars.ScriptableObjects;
 
 namespace FuryPlusPlus {
     /**
-     * Narrows synced Int expression parameters whose entire observable usage is 0/1 down to
-     * Bool — 7 sync bits reclaimed each. ONLY the expression parameter changes: VRCFury's
-     * UpgradeWrongParamTypes is animator-side-only and VRChat natively casts an expression
-     * Bool into Int/Float animator parameters, so animators are left untouched.
-     *
-     * Closed-world eligibility — ANY unrecognized usage shape disqualifies:
-     *  - every menu control referencing it is Toggle/Button/SubMenu with value == 1
-     *    (puppet usage disqualifies);
-     *  - every animator condition ∈ {Equals 0/1, NotEqual 0/1, Greater 0, Less 1};
-     *  - drivers only Set 0/1 (Add/Random/Copy-destination disqualify);
-     *  - never an AAP write target; default value ∈ {0, 1}; not on the keep-list;
-     *  - OSC-suspect params (reads but no menu control and no driver write) are skipped
-     *    and reported — an external OSC app may send typed Int messages.
-     * Runs after the unused-param strip in the post-build hook; PC↔Quest agreement is
-     * enforced by the sidecar (mobile builds hard-fail on divergence).
+     * Narrows synced Ints whose whole observable usage is 0/1 to Bool, reclaiming 7 bits each.
+     * Only the expression parameter changes: VRChat casts an expression Bool into Int/Float
+     * animator parameters. Closed world, any unrecognized usage disqualifies (see
+     * ParamUsageIndex.ParamDetail). Runs after the unused-param strip in FppPostBuildHook.
      */
     internal sealed class NarrowIntParamsModule : Module<NarrowIntParamsModule> {
         internal override string Id => "narrowIntParams";
         internal override string DisplayName => "Narrow 0/1 Int parameters to Bool";
         internal override ModuleKind Kind => ModuleKind.Pass;
-        internal override CompatTier RequiredTier => CompatTier.ExactVersion;
         internal override string SettingsGroup => "Synced parameters";
         internal override string Description =>
             "Synced Ints that only ever hold 0/1 become Bools (7 bits saved each). " +
             "Only the expression parameter changes; VRChat casts it into the animator. " +
             "Shares the keep-list of \"Strip unused synced parameters\".";
 
+        // Shares the strip pass's reflection surface.
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
-            // Shares StripUnusedParamsPass's resolved surface; validate it resolves.
             StripUnusedParamsPass.Resolve();
         }
 
-        internal override string ReportStats() {
-            return NarrowIntParamsPass.LastStats;
-        }
+        internal override string ReportStats() => NarrowIntParamsPass.LastStats;
+        internal override void ResetStats() { NarrowIntParamsPass.LastStats = null; NarrowIntParamsPass.LastBits = 0; }
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             if (analysis?.NarrowableInts > 0) {
@@ -62,14 +49,13 @@ namespace FuryPlusPlus {
         internal enum Verdict {
             Eligible,
             Ineligible,
-            /** Reads exist but no menu/driver writes — possibly OSC-driven typed input. */
+            /** Reads but no menu or driver writes: an external OSC app may send typed Ints. */
             OscSuspect
         }
 
         /**
-         * The one narrowing doctrine — Run applies it to the built avatar and
-         * Estimators.Analyze projects it onto the unbaked one, so the settings-window
-         * numbers can never drift from what the pass actually does.
+         * The one narrowing rule: Run applies it to the built avatar and Estimators projects it
+         * onto the unbaked one, so the settings-window numbers cannot drift from the pass.
          */
         internal static Verdict Classify(
             VRCExpressionParameters.Parameter parameter,
@@ -78,8 +64,7 @@ namespace FuryPlusPlus {
         ) {
             if (parameter == null || !parameter.networkSynced) return Verdict.Ineligible;
             if (parameter.valueType != VRCExpressionParameters.ValueType.Int) return Verdict.Ineligible;
-            // A custom bit width or signedness is a deliberate wire format; the 7-bit saving
-            // also assumes a standard 8-bit Int.
+            // A custom width or signedness is a deliberate wire format, and the 7-bit saving assumes 8 bits.
             if (!ParameterEncoding.IsStandard(parameter)) return Verdict.Ineligible;
             if (string.IsNullOrEmpty(parameter.name)) return Verdict.Ineligible;
             if (parameter.defaultValue != 0 && parameter.defaultValue != 1) return Verdict.Ineligible;
@@ -87,20 +72,13 @@ namespace FuryPlusPlus {
             if (index.DynamicsParams.Contains(parameter.name)) return Verdict.Ineligible;
 
             index.Details.TryGetValue(parameter.name, out var detail);
-            var isRead = index.Reads.Contains(parameter.name);
-            var hasMenu = detail?.HasMenuControl == true;
-            var hasDriverWrite = detail?.HasDriverWrite == true;
-
-            if (isRead && !hasMenu && !hasDriverWrite) {
-                // Narrowing would change the wire type an external OSC app may rely on.
+            if (index.Reads.Contains(parameter.name) && detail?.HasMenuControl != true && detail?.HasDriverWrite != true) {
                 return Verdict.OscSuspect;
             }
-            if (detail != null) {
-                if (detail.UsedAsPuppet) return Verdict.Ineligible;
-                if (detail.MenuValueOtherThanOne) return Verdict.Ineligible;
-                if (detail.HasUnsupportedCondition) return Verdict.Ineligible;
-                if (detail.DriverNonBinaryWrite) return Verdict.Ineligible;
-                if (detail.AapTarget) return Verdict.Ineligible;
+            if (detail != null && (detail.UsedAsPuppet || detail.MenuValueOtherThanOne
+                                   || detail.HasUnsupportedCondition || detail.DriverNonBinaryWrite
+                                   || detail.AapTarget)) {
+                return Verdict.Ineligible;
             }
             return Verdict.Eligible;
         }
@@ -112,16 +90,10 @@ namespace FuryPlusPlus {
             if (paramsAsset == null || paramsAsset.parameters == null) return narrowed;
 
             var keepGlobs = StripUnusedParamsModule.CurrentKeepGlobs();
-
             foreach (var parameter in paramsAsset.parameters) {
-                switch (Classify(parameter, index, keepGlobs)) {
-                    case Verdict.OscSuspect:
-                        oscSuspects.Add(parameter.name);
-                        continue;
-                    case Verdict.Ineligible:
-                        continue;
-                }
-
+                var verdict = Classify(parameter, index, keepGlobs);
+                if (verdict == Verdict.OscSuspect) oscSuspects.Add(parameter.name);
+                if (verdict != Verdict.Eligible) continue;
                 parameter.valueType = VRCExpressionParameters.ValueType.Bool;
                 parameter.defaultValue = parameter.defaultValue != 0 ? 1 : 0;
                 narrowed.Add(parameter.name);

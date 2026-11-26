@@ -8,19 +8,19 @@ using UnityEngine;
 namespace FuryPlusPlus {
     /**
      * Cross-platform decision record. Desktop uploads persist which parameters FuryPlusPlus
-     * changed; mobile builds (where VRCFury replays the desktop parameter layout) recompute
-     * and compare — any divergence means the platforms would desync, so the mobile build is
-     * hard-failed rather than silently corrupted. Never touches VRCFury's own sync file.
+     * changed and the compressor inputs; mobile builds (which replay the desktop layout through
+     * VRCFury) recompute and compare, and any divergence fails the build instead of desyncing.
+     * Never touches VRCFury's own sync file.
      */
     internal static class FppSidecar {
+        // Field names and order are the file format.
         [Serializable]
         private class SavedData {
             public string addonVersion;
             public int algorithmVersion;
             public List<string> strippedParams = new List<string>();
             public List<string> narrowedParams = new List<string>();
-            // Compressor algorithm inputs (absent in v1 files ⇒ defaults ⇒ "features off",
-            // which is correct: those uploads predate the compressor modules).
+            // Absent in v1 files, so they default to "features off", which those uploads were.
             public bool compressorLanePacking;
             public string compressorSub8List = "";
             public int compressorAlgoVersion;
@@ -28,55 +28,45 @@ namespace FuryPlusPlus {
 
         internal const int AlgorithmVersion = 1;
 
-        /** Bump when the lane-packing/sub-8 batch geometry algorithm changes shape. */
+        /** Bump when the lane-packing/sub-8 batch geometry changes shape. */
         internal const int CompressorAlgoVersion = 1;
 
         internal static string SidecarDirectoryOverride;
         internal static string VrcfuryDesktopDirectoryOverride;
 
-        private static string DirPath => SidecarDirectoryOverride ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "FuryPlusPlus", "SyncData");
-
-        private static string VrcfuryDesktopDirPath => VrcfuryDesktopDirectoryOverride ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "VRCFury", "DesktopSyncData");
+        private static string LocalAppData => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        private static string DirPath => SidecarDirectoryOverride ?? Path.Combine(LocalAppData, "FuryPlusPlus", "SyncData");
+        private static string VrcfuryDesktopDirPath =>
+            VrcfuryDesktopDirectoryOverride ?? Path.Combine(LocalAppData, "VRCFury", "DesktopSyncData");
 
         private static string FileFor(string blueprintId) {
-            if (!IsValidBlueprintId(blueprintId)) return null;
-            return Path.Combine(DirPath, blueprintId + ".json");
-        }
-
-        internal static bool IsValidBlueprintId(string blueprintId) {
-            return !string.IsNullOrWhiteSpace(blueprintId)
-                   && blueprintId != "."
-                   && blueprintId != ".."
-                   && !Path.IsPathRooted(blueprintId)
-                   && blueprintId.IndexOf('/') < 0
-                   && blueprintId.IndexOf('\\') < 0
-                   && blueprintId.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+            var valid = !string.IsNullOrWhiteSpace(blueprintId)
+                        && blueprintId != "."
+                        && blueprintId != ".."
+                        && !Path.IsPathRooted(blueprintId)
+                        && blueprintId.IndexOf('/') < 0
+                        && blueprintId.IndexOf('\\') < 0
+                        && blueprintId.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+            return valid ? Path.Combine(DirPath, blueprintId + ".json") : null;
         }
 
         /**
-         * The compressor algorithm inputs that must match between a desktop and a mobile
-         * build of the same avatar. The decisions themselves replay through VRCFury's own
-         * alignment file; these inputs are the only extra state our deterministic
-         * geometry transforms depend on.
+         * The only state besides the replayed decision that the compressor geometry depends on,
+         * so it must match between the desktop and mobile build.
          */
-        internal static (bool LanePacking, string Sub8List) CurrentCompressorInputs() {
-            var lanePacking = ModuleRegistry.IsOn(CompressorLanePackingModule.Instance);
+        private static (bool LanePacking, string Sub8List) CurrentCompressorInputs() {
             var sub8List = ModuleRegistry.IsOn(CompressorSub8Module.Instance)
-                ? Globs.Normalize(Settings.GetListOption(
-                    CompressorSub8Module.Instance, CompressorSub8Module.PrecisionList))
+                ? Globs.Normalize(Settings.GetListOption(CompressorSub8Module.Instance, CompressorSub8Module.PrecisionList))
                 : "";
-            return (lanePacking, sub8List);
+            return (ModuleRegistry.IsOn(CompressorLanePackingModule.Instance), sub8List);
         }
 
-        internal static void SaveDesktopDecision(
-            string blueprintId,
-            IEnumerable<string> strippedParams,
-            IEnumerable<string> narrowedParams = null
-        ) {
+        private static List<string> Sorted(IEnumerable<string> names) {
+            return (names ?? Enumerable.Empty<string>()).OrderBy(name => name, StringComparer.Ordinal).ToList();
+        }
+
+        internal static void SaveDesktopDecision(string blueprintId, IEnumerable<string> strippedParams,
+            IEnumerable<string> narrowedParams) {
             var file = FileFor(blueprintId);
             if (file == null) {
                 if (!string.IsNullOrEmpty(blueprintId)) {
@@ -87,25 +77,23 @@ namespace FuryPlusPlus {
             try {
                 Directory.CreateDirectory(DirPath);
                 var compressor = CurrentCompressorInputs();
-                var data = new SavedData {
-                    addonVersion = PackageIdentity.Version,
+                File.WriteAllText(file, JsonUtility.ToJson(new SavedData {
+                    addonVersion = Versions.FuryPlusPlus,
                     algorithmVersion = AlgorithmVersion,
-                    strippedParams = strippedParams.OrderBy(name => name, StringComparer.Ordinal).ToList(),
-                    narrowedParams = (narrowedParams ?? Enumerable.Empty<string>())
-                        .OrderBy(name => name, StringComparer.Ordinal).ToList(),
+                    strippedParams = Sorted(strippedParams),
+                    narrowedParams = Sorted(narrowedParams),
                     compressorLanePacking = compressor.LanePacking,
                     compressorSub8List = compressor.Sub8List,
                     compressorAlgoVersion = CompressorAlgoVersion
-                };
-                File.WriteAllText(file, JsonUtility.ToJson(data, true));
+                }, true));
             } catch (Exception e) {
                 Log.Warn("Could not save cross-platform sync data: " + e.Message);
             }
         }
 
         /**
-         * Returns false (with an error message) when an existing desktop record cannot prove
-         * that this mobile build derives the same layout — the caller must fail the build.
+         * False (with an error) when an existing desktop record cannot prove that this mobile
+         * build derives the same layout; the caller must fail the build.
          */
         internal static bool VerifyMobileDecision(
             string blueprintId,
@@ -124,7 +112,7 @@ namespace FuryPlusPlus {
 
             SavedData saved;
             try {
-                if (!File.Exists(file)) return true;
+                if (!File.Exists(file)) return VerifyAgainstStockDesktop(blueprintId, strippedParams, narrowedParams, out error);
                 saved = JsonUtility.FromJson<SavedData>(File.ReadAllText(file));
             } catch (Exception e) {
                 error = "FuryPlusPlus cross-platform sync data could not be read safely: " + e.Message +
@@ -136,59 +124,70 @@ namespace FuryPlusPlus {
                         "version before building for mobile.";
                 return false;
             }
-
             if (saved.algorithmVersion != AlgorithmVersion) {
                 error = $"FuryPlusPlus sync data for this avatar was written by a different " +
                         $"algorithm version ({saved.algorithmVersion} vs {AlgorithmVersion}). " +
                         "Re-upload the desktop version first, then build for mobile.";
                 return false;
             }
-
             if (!SetsMatch(saved.strippedParams, strippedParams, "un-synced", out error)) return false;
-            if (!SetsMatch(saved.narrowedParams, narrowedParams ?? Enumerable.Empty<string>(),
-                    "narrowed", out error)) {
-                return false;
-            }
+            if (!SetsMatch(saved.narrowedParams, narrowedParams, "narrowed", out error)) return false;
 
-            // Compressor inputs only matter when the compressor actually engages, which
-            // (on mobile) means VRCFury's own desktop sync file marked params compressed.
-            if (!TryReadVrcfuryDesktopCompression(
-                    blueprintId, out var hasVrcfuryData, out var vrcfuryCompresses, out error)) {
+            // Compressor inputs only matter when VRCFury's desktop sync file marked params compressed.
+            if (!TryReadVrcfuryDesktopCompression(blueprintId, out var vrcfuryCompresses, out error)) return false;
+            if (!vrcfuryCompresses) return true;
+            var current = CurrentCompressorInputs();
+            var savedSub8 = saved.compressorSub8List ?? "";
+            if (saved.compressorLanePacking != current.LanePacking
+                || savedSub8 != current.Sub8List
+                || (saved.compressorLanePacking || savedSub8 != "")
+                   && saved.compressorAlgoVersion != CompressorAlgoVersion) {
+                error = "FuryPlusPlus compressor settings differ between the desktop upload and " +
+                        "this mobile build — the two platforms would derive different sync " +
+                        "layouts and desync. Desktop: lanePacking=" + saved.compressorLanePacking +
+                        $", sub8List='{savedSub8}' (algo v{saved.compressorAlgoVersion}). " +
+                        $"This build: lanePacking={current.LanePacking}, sub8List='{current.Sub8List}' " +
+                        $"(algo v{CompressorAlgoVersion}). Match the settings, re-upload desktop " +
+                        "first, then build for mobile.";
                 return false;
-            }
-            if (hasVrcfuryData && vrcfuryCompresses) {
-                var current = CurrentCompressorInputs();
-                if (saved.compressorLanePacking != current.LanePacking
-                    || (saved.compressorSub8List ?? "") != current.Sub8List
-                    || (saved.compressorLanePacking || (saved.compressorSub8List ?? "") != "")
-                       && saved.compressorAlgoVersion != CompressorAlgoVersion) {
-                    error = "FuryPlusPlus compressor settings differ between the desktop upload and " +
-                            "this mobile build — the two platforms would derive different sync " +
-                            "layouts and desync. Desktop: lanePacking=" + saved.compressorLanePacking +
-                            $", sub8List='{saved.compressorSub8List}' (algo v{saved.compressorAlgoVersion}). " +
-                            $"This build: lanePacking={current.LanePacking}, sub8List='{current.Sub8List}' " +
-                            $"(algo v{CompressorAlgoVersion}). Match the settings, re-upload desktop " +
-                            "first, then build for mobile.";
-                    return false;
-                }
             }
             return true;
         }
 
-        private static bool TryReadVrcfuryDesktopCompression(
-            string blueprintId,
-            out bool exists,
-            out bool compressed,
-            out string error
-        ) {
-            exists = false;
+        /**
+         * No Fury++ record: the desktop version was uploaded without Fury++ (or on another computer,
+         * where VRCFury has no desktop file to align with either). With a VRCFury desktop file
+         * present, this mobile build must not change the sync layout.
+         */
+        private static bool VerifyAgainstStockDesktop(string blueprintId, IEnumerable<string> strippedParams,
+            IEnumerable<string> narrowedParams, out string error) {
+            error = null;
+            if (!File.Exists(Path.Combine(VrcfuryDesktopDirPath, blueprintId + ".json"))) return true;
+            if (!TryReadVrcfuryDesktopCompression(blueprintId, out var vrcfuryCompresses, out error)) return false;
+
+            var changes = new List<string>();
+            var stripped = Sorted(strippedParams);
+            var narrowed = Sorted(narrowedParams);
+            if (stripped.Count > 0) changes.Add("un-syncs " + string.Join(", ", stripped));
+            if (narrowed.Count > 0) changes.Add("narrows " + string.Join(", ", narrowed) + " to Bool");
+            var compressor = CurrentCompressorInputs();
+            if (vrcfuryCompresses && (compressor.LanePacking || compressor.Sub8List != "")) {
+                changes.Add("packs compressed parameters differently");
+            }
+            if (changes.Count == 0) return true;
+            error = "The desktop version of this avatar was uploaded without FuryPlusPlus, but this mobile build "
+                    + string.Join(" and ", changes) + ", so the two platforms would desync. Upload the desktop "
+                    + "version again with FuryPlusPlus, then build for mobile.";
+            return false;
+        }
+
+        /** False (with an error) when VRCFury's desktop sync file exists but cannot be trusted. */
+        private static bool TryReadVrcfuryDesktopCompression(string blueprintId, out bool compressed, out string error) {
             compressed = false;
             error = null;
             try {
                 var path = Path.Combine(VrcfuryDesktopDirPath, blueprintId + ".json");
-                if (!File.Exists(path)) return true;
-                exists = true;
-                if (TryParseVrcfuryCompression(File.ReadAllText(path), out compressed)) return true;
+                if (!File.Exists(path) || TryParseVrcfuryCompression(File.ReadAllText(path), out compressed)) return true;
                 error = "VRCFury desktop sync data is invalid, so FuryPlusPlus cannot safely " +
                         "verify the compressor layout. Re-upload the desktop version before " +
                         "building for mobile.";
@@ -200,18 +199,19 @@ namespace FuryPlusPlus {
             }
         }
 
+        /**
+         * Newer VRCFury lists compressed names at the top level (`compressed`) beside plain
+         * declarations; older files flag each entry of `parameters`. Anything else is rejected.
+         */
         internal static bool TryParseVrcfuryCompression(string json, out bool compressed) {
             compressed = false;
             if (string.IsNullOrWhiteSpace(json)) return false;
             try {
-                var data = JObject.Parse(json, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-                // VRCFury after 1.1470.0 lists the compressed parameter names at the top level
-                // and stores plain parameter declarations in `parameters`.
+                var data = JObject.Parse(json,
+                    new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
                 if (data.TryGetValue("compressed", out var compressedNames)) {
                     if (!(compressedNames is JArray names) || !(data["parameters"] is JArray)) return false;
-                    foreach (var name in names) {
-                        if (name.Type != JTokenType.String || string.IsNullOrEmpty((string)name)) return false;
-                    }
+                    if (names.Any(name => name.Type != JTokenType.String || string.IsNullOrEmpty((string)name))) return false;
                     compressed = names.Count > 0;
                     return true;
                 }
@@ -227,13 +227,9 @@ namespace FuryPlusPlus {
         }
 
         private static bool SetsMatch(
-            List<string> desktop,
-            IEnumerable<string> mobileSource,
-            string what,
-            out string error
-        ) {
+            List<string> desktop, IEnumerable<string> mobileSource, string what, out string error) {
             error = null;
-            var mobile = mobileSource.OrderBy(name => name, StringComparer.Ordinal).ToList();
+            var mobile = Sorted(mobileSource);
             desktop = desktop ?? new List<string>();
             if (mobile.SequenceEqual(desktop)) return true;
             var desktopOnly = desktop.Except(mobile).ToList();

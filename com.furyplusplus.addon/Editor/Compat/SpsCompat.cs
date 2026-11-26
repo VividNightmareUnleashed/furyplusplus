@@ -8,24 +8,19 @@ namespace FuryPlusPlus {
 
         internal static MethodInfo HasDpsOrTpsMaterial { get; private set; }
 
-        internal static void EnsureResolved() {
-            if (resolved) return;
-            resolved = true;
-
-            // VRCFury 1.1443.0 removed TpsConfigurer (TPS autoconfiguration) and moved the
-            // probe, unchanged, to TpsUtils. Both run the same DpsUtils.IsDps || IsTps test.
-            HasDpsOrTpsMaterial = ReflectionUtils.FindMethodWithSignature(
-                                      ReflectionUtils.FindType("VF.Builder.Haptics.TpsUtils"),
-                                      "HasDpsOrTpsMaterial", typeof(bool), typeof(Renderer))
-                                  ?? ReflectionUtils.FindMethodWithSignature(
-                                      ReflectionUtils.FindType("VF.Builder.Haptics.TpsConfigurer"),
-                                      "HasDpsOrTpsMaterial", typeof(bool), typeof(Renderer));
+        internal static void DemandMaterialProbe() {
+            if (!resolved) {
+                resolved = true;
+                // VRCFury 1.1443.0 moved the unchanged probe from TpsConfigurer to TpsUtils.
+                HasDpsOrTpsMaterial = FindProbe("VF.Builder.Haptics.TpsUtils")
+                                      ?? FindProbe("VF.Builder.Haptics.TpsConfigurer");
+            }
+            ReflectionUtils.Demand(HasDpsOrTpsMaterial, "TpsUtils.HasDpsOrTpsMaterial(Renderer)");
         }
 
-        internal static void DemandMaterialProbe() {
-            EnsureResolved();
-            ReflectionUtils.Demand(HasDpsOrTpsMaterial,
-                "TpsUtils.HasDpsOrTpsMaterial(Renderer)");
+        private static MethodInfo FindProbe(string typeName) {
+            return ReflectionUtils.FindMethodWithSignature(
+                ReflectionUtils.FindType(typeName), "HasDpsOrTpsMaterial", typeof(bool), typeof(Renderer));
         }
     }
 }

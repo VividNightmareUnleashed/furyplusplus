@@ -29,8 +29,7 @@ namespace FuryPlusPlus {
         internal static MethodInfo IsMaybeMmdBlendshape;
         internal static MethodInfo MeshDirty;
         internal static MethodInfo Apply;
-        // VRCFury 1.1435.0+ keeps face-tracking blendshapes (compiled only with the SDK's
-        // face tracking). The rewrite mirrors that exactly when stock has it.
+        /** Stock keeps face-tracking blendshapes (VRCFury 1.1435.0+, SDKs with face tracking). */
         internal static bool StockKeepsFaceTrackingBlendshapes;
 
         internal static void EnsureResolved() {
@@ -66,10 +65,9 @@ namespace FuryPlusPlus {
 
             SkinGetMesh = FindExtension("VF.Utils.RendererExtensions", "GetMesh", 1)
                           ?? FindExtension("VF.Utils.SkinnedMeshRendererExtensions", "GetMesh", 1);
-            // 1.1435.0 appended `bool forceClone = false`; invoke via PadOptionalArgs.
+            // May carry a trailing `bool forceClone = false`; invoke through PadOptionalArgs.
             SkinGetMutableMesh = FindExtension("VF.Utils.RendererExtensions", "GetMutableMesh", 2, true)
-                                 ?? FindExtension(
-                                     "VF.Utils.SkinnedMeshRendererExtensions", "GetMutableMesh", 2, true);
+                                 ?? FindExtension("VF.Utils.SkinnedMeshRendererExtensions", "GetMutableMesh", 2, true);
             SkinOwner = FindExtension("VF.Utils.VFGameObjectExtensions", "owner", 1);
             OwnerGetPath = vfGameObjectType?
                 .GetMethods(any)
@@ -100,18 +98,14 @@ namespace FuryPlusPlus {
             ReflectionUtils.Demand(Avatar, "BlendshapeOptimizerBuilder.avatar");
             ReflectionUtils.Demand(Controllers, "BlendshapeOptimizerBuilder.controllers");
             ReflectionUtils.Demand(Animators, "BlendshapeOptimizerBuilder.animators");
-            ReflectionUtils.Demand(GetBlendshapeCurves,
-                "BlendshapeOptimizerBuilder.GetBlendshapeCurves(controller)");
-            ReflectionUtils.Demand(GetAllUsedControllers,
-                "ControllersService.GetAllUsedControllers()");
+            ReflectionUtils.Demand(GetBlendshapeCurves, "BlendshapeOptimizerBuilder.GetBlendshapeCurves(controller)");
+            ReflectionUtils.Demand(GetAllUsedControllers, "ControllersService.GetAllUsedControllers()");
             ReflectionUtils.Demand(GetSubControllers, "AnimatorHolderService.GetSubControllers()");
-            ReflectionUtils.Demand(GetSkins,
-                "VFGameObject.GetComponentsInSelfAndChildren<SkinnedMeshRenderer>()");
+            ReflectionUtils.Demand(GetSkins, "VFGameObject.GetComponentsInSelfAndChildren<SkinnedMeshRenderer>()");
             ReflectionUtils.Demand(SkinGetMesh, "SkinnedMeshRenderer.GetMesh()");
             ReflectionUtils.Demand(SkinGetMutableMesh, "SkinnedMeshRenderer.GetMutableMesh(reason)");
             ReflectionUtils.Demand(SkinOwner, "Component.owner()");
-            ReflectionUtils.Demand(OwnerGetPath,
-                "VFGameObject.GetPath(root, prettyRoot, removeCloneFromRoot)");
+            ReflectionUtils.Demand(OwnerGetPath, "VFGameObject.GetPath(root, prettyRoot, removeCloneFromRoot)");
             ReflectionUtils.Demand(IsMaybeMmdBlendshape, "MmdUtils.IsMaybeMmdBlendshape(name)");
             ReflectionUtils.Demand(Apply, "BlendshapeOptimizerBuilder.Apply()");
         }
@@ -127,9 +121,7 @@ namespace FuryPlusPlus {
         }
 
         internal static object ControllerOf(object pair) {
-            if (controllerTupleItem2 == null) {
-                controllerTupleItem2 = pair.GetType().GetField("Item2");
-            }
+            if (controllerTupleItem2 == null) controllerTupleItem2 = pair.GetType().GetField("Item2");
             return ReflectionUtils.Demand(controllerTupleItem2,
                 "AnimatorHolderService.GetSubControllers tuple Item2").GetValue(pair);
         }
@@ -141,14 +133,10 @@ namespace FuryPlusPlus {
             item2 = ReflectionUtils.Demand(type.GetField("Item2"), "tuple Item2");
         }
 
-        private static MethodInfo FindExtension(
-            string typeName,
-            string methodName,
-            int paramCount,
-            bool allowTrailingOptional = false
-        ) {
-            var type = ReflectionUtils.FindType(typeName);
-            return type?.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+        private static MethodInfo FindExtension(string typeName, string methodName, int paramCount,
+            bool allowTrailingOptional = false) {
+            return ReflectionUtils.FindType(typeName)?
+                .GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
                 .FirstOrDefault(method => method.Name == methodName
                                           && (allowTrailingOptional
                                               ? ReflectionUtils.AcceptsLeadingArgs(method, paramCount)

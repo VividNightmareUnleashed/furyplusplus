@@ -12,17 +12,16 @@ namespace FuryPlusPlus {
         internal static void DemandCore() {
             if (!resolved) {
                 resolved = true;
-                MipmapApply = ResolveApply("VF.Service.FixMipmapStreamingService");
-                MenuIconApply = ResolveApply("VF.Service.FixMenuIconTexturesService");
-                ValidationApply = ResolveApply("VF.Service.FinalValidationService");
+                MipmapApply = FindApply("VF.Service.FixMipmapStreamingService");
+                MenuIconApply = FindApply("VF.Service.FixMenuIconTexturesService");
+                ValidationApply = FindApply("VF.Service.FinalValidationService");
             }
             ReflectionUtils.Demand(MipmapApply, "FixMipmapStreamingService.Apply()");
             ReflectionUtils.Demand(MenuIconApply, "FixMenuIconTexturesService.Apply()");
             ReflectionUtils.Demand(ValidationApply, "FinalValidationService.Apply()");
         }
 
-        private static MethodInfo ResolveApply(string typeName) {
-            return ReflectionUtils.FindNoArgVoid(ReflectionUtils.FindType(typeName), "Apply");
-        }
+        private static MethodInfo FindApply(string typeName) =>
+            ReflectionUtils.FindNoArgVoid(ReflectionUtils.FindType(typeName), "Apply");
     }
 }

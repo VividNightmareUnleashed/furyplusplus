@@ -7,16 +7,9 @@ using UnityEngine;
 
 namespace FuryPlusPlus {
     /**
-     * What the profiler measured on recent bakes — total time, hottest phases — plus the
-     * one-shot "benchmark stock VRCFury" baseline, so the settings window can show real
-     * measured speed numbers instead of pointing at the console log.
-     *
-     * The last normal bake lives in EditorPrefs (disposable — the next bake re-records it).
-     * The stock baseline is the expensive record the user paid a full unaccelerated bake
-     * for, so it lives in UserSettings/FuryPlusPlusBenchmark.json inside the host project:
-     * per-project, survives EditorPrefs loss, and never clobbered by normal bakes.
-     * Reads/writes happen at bake boundaries or from the settings window, never in hot
-     * patch bodies.
+     * Measured bake times for the settings window. The last normal bake lives in EditorPrefs;
+     * the stock baseline cost a full unoptimized bake, so it lives per project in
+     * UserSettings/FuryPlusPlusBenchmark.json, where normal bakes never overwrite it.
      */
     internal static class BakeHistory {
         private const string Prefix = Settings.KeyPrefix + "bake.";

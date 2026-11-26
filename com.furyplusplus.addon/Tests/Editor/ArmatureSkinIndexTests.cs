@@ -44,7 +44,7 @@ namespace FuryPlusPlus.Tests.Editor {
                 var service = FormatterServices.GetUninitializedObject(ArmatureCompat.ArmatureLinkApply.DeclaringType);
                 ArmatureCompat.ArmatureLinkAvatarField.SetValue(service, wrappedAvatar);
                 InvokePatch("Begin", service);
-                Assert.That(InvokePatch("RecordRewrite", Wrap(from), Wrap(to)), Is.False);
+                Assert.That(InvokePatch("RecordRewrite", Wrap(from), Wrap(to), wrappedAvatar), Is.False);
                 Assert.That(skin.bones[0], Is.EqualTo(from.transform), "The rewrite should still be batched.");
 
                 var usage = ArmatureCompat.GetUsageReasons.Invoke(null, new[] { wrappedAvatar });
@@ -69,13 +69,13 @@ namespace FuryPlusPlus.Tests.Editor {
         }
 
         private static object Wrap(GameObject gameObject) {
-            var wrapper = FormatterServices.GetUninitializedObject(ArmatureCompat.VfGameObjectType);
+            var wrapper = FormatterServices.GetUninitializedObject(VfGameObjectCompat.VfGameObjectType);
             VfGameObjectCompat.GameObjectField.SetValue(wrapper, gameObject);
             return wrapper;
         }
 
         private static object InvokePatch(string name, params object[] arguments) {
-            return ReflectionUtils.FindUniqueMethod(typeof(ArmatureSkinIndexPatch), name,
+            return ReflectionUtils.FindUniqueMethod(typeof(ArmatureSkinIndexModule), name,
                 method => method.GetParameters().Length == arguments.Length).Invoke(null, arguments);
         }
     }

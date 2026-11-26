@@ -8,21 +8,10 @@ using UnityEngine;
 
 namespace FuryPlusPlus {
     /**
-     * Keeps the liquid progress bar animating while VRCFury is deep inside a long phase.
-     * A synchronous bake blocks the editor loop, so between VRCFury's own Progress()
-     * calls nothing on screen can repaint. VRCFury already solves visibility at phase
-     * boundaries by invoking the internal EditorWindow.RepaintImmediately() (see
-     * VRCFProgressWindow.RepaintNow); this module applies the same mechanism INSIDE the
-     * phases: throttled prefixes on VRCFury's action dispatcher and a curated set of its
-     * hottest internals repaint the themed progress window at most 20x/second.
-     *
-     * Hot internals are patched best-effort exactly like the detailed profiler targets —
-     * a missing method just means fewer pump sites, never a broken module. Pumping skips
-     * while a RenderTexture is active (VRCFury documents a Unity segfault in
-     * RepaintImmediately under that condition and clears it before RunMain; mask/mesh
-     * baking can set one mid-phase) and disables itself for the rest of the bake on the
-     * first repaint failure. Phases that never hit a pump site still freeze — with a
-     * blocked main thread that part is physics.
+     * A synchronous bake blocks the editor loop, so the progress window only repaints at
+     * VRCFury's own Progress() calls. This calls EditorWindow.RepaintImmediately (as VRCFury's
+     * RepaintNow does) from throttled prefixes inside long phases, at most 20 times a second.
+     * A missing pump target only means one pump site fewer.
      */
     internal sealed class ProgressPumpModule : Module<ProgressPumpModule> {
 
@@ -30,11 +19,9 @@ namespace FuryPlusPlus {
         internal override string DisplayName => "Animate progress bar during long phases";
         internal override ModuleKind Kind => ModuleKind.Cosmetic;
         internal override string SettingsGroup => "Editor visuals";
-        internal override CompatTier RequiredTier => CompatTier.Profiling;
         internal override string Description =>
-            "Repaints the build progress window from inside VRCFury's long-running phases " +
-            "(at most 20x/second) so the liquid fill keeps animating instead of freezing " +
-            "until the next progress step.";
+            "Repaints the progress window from inside VRCFury's long phases (at most 20 times a "
+            + "second) so the bar keeps moving.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             ProgressPumpPatch.Install(harmony, compat);
@@ -56,11 +43,7 @@ namespace FuryPlusPlus {
         private static WeakReference<EditorWindow> target;
         private static MethodInfo repaintImmediately;
 
-        /**
-         * Same best-effort table style as the detailed profiler targets: moderately hot
-         * methods spanning the long phases — armature links/moves, layer optimization,
-         * mutable-asset clone rewrites, haptics baking, and the save tail.
-         */
+        /** Moderately hot methods spread across the long phases. */
         private static readonly (string TypeName, string[] MethodNames)[] PumpTargets = {
             ("VF.Service.LayerToTreeService", new[] { "OptimizeLayer", "GetBindingsAnimatedInLayer" }),
             ("VF.Service.ObjectMoveService", new[] { "Move" }),
@@ -86,11 +69,7 @@ namespace FuryPlusPlus {
             PatchUtils.PatchAllBestEffort(harmony, PumpTargets, pump, null, "Progress pump skipped");
         }
 
-        /**
-         * Called by the progress window theme when it creates a liquid-themed window —
-         * a phase boundary, so the EditorPrefs-backed Enabled check happens here and
-         * the hot prefix below only ever looks at statics.
-         */
+        /** Called when the theme creates a liquid window: the phase boundary where Enabled is read. */
         internal static void RegisterWindow(EditorWindow window) {
             if (!ModuleRegistry.IsOn(ProgressPumpModule.Instance)) return;
             RepaintsThisWindow = 0;

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
@@ -9,65 +8,45 @@ using UnityEngine;
 
 namespace FuryPlusPlus {
     /**
-     * Controller-wide dedup of VRCFury-generated clips: identical curve sets + settings
-     * collapse to one shared asset, so the saved controller references (and the upload
-     * ships) each unique clip once. VRCFury's own merging only operates within a single
-     * direct blendtree; identical generated clips across layers/states stay separate
-     * without this.
-     *
-     * As of VRCFury 1.1382 clips are detached VFClip objects that only become assets in
-     * VFClip.Save, and VFSaveContext memoizes them by object identity — two content-equal
-     * VFClips still produce two assets. So the dedup now happens inside Save itself: the
-     * first VFClip of a given content key saves normally, and any later content-equal clip
-     * returns that same asset instead of writing its own. Nothing is created and then
-     * repointed, and the in-memory controller graph is never touched.
-     *
-     * Conservative: only clips VRCFury generated or changed participate (a clip still
-     * eligible to alias its original user asset is left alone), never proxies, and the
-     * identity key is the shared ClipContentKey serialization of the bindings exactly as
-     * they will be written — so differing loop/length/settings can never merge. Clip names
-     * are deliberately NOT part of the key (that is what makes the common case — the same
-     * generated clip under different toggle names — merge at all); the first occurrence in
-     * save order wins and its name survives. Scope is one save context, i.e. one
-     * controller, which is also the one asset file a shared clip could live in.
+     * Controller-wide dedup of VRCFury-generated clips. VFSaveContext memoizes clips by object
+     * identity, so content-equal VFClips would each become an asset; inside VFClip.Save the
+     * first clip of a content key saves normally and every later one returns that asset.
+     * Only generated or changed clips take part (one that can still alias its user asset is left
+     * alone), never proxies. The key covers everything Save writes except the name, so the first
+     * clip in save order names the shared asset. Scope is one save context: one controller and
+     * the one asset file a shared clip could live in.
      */
     internal sealed class ClipDedupModule : Module<ClipDedupModule> {
         internal override string Id => "clipDedup";
         internal override string DisplayName => "Deduplicate generated clips (controller-wide)";
         internal override ModuleKind Kind => ModuleKind.Quality;
-        internal override CompatTier RequiredTier => CompatTier.ExactVersion;
         internal override string SettingsGroup => "Animation clips";
         internal override string Description =>
             "Saves identical VRCFury-generated animation clips as one shared asset instead " +
             "of one per layer or blendtree slot.";
 
-        internal override void Install(Harmony harmony, VrcfuryCompat compat) {
-            ClipDedupPass.Install(harmony);
-        }
+        internal override void Install(Harmony harmony, VrcfuryCompat compat) => ClipDedupPass.Install(harmony);
 
-        internal override string ReportStats() {
-            return ClipDedupPass.LastStats;
-        }
+        internal override string ReportStats() => ClipDedupPass.LastStats;
+        internal override void ResetStats() { ClipDedupPass.LastStats = null; ClipDedupPass.LastDuplicates = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
-            return ClipDedupPass.LastDuplicates > 0
+        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
+            ClipDedupPass.LastDuplicates > 0
                 ? ($"{ClipDedupPass.LastDuplicates} duplicate clips removed last bake", ClipDedupPass.LastStats)
                 : ((string, string)?)null;
-        }
     }
 
     internal static class ClipDedupPass {
         internal static string LastStats;
         internal static int LastDuplicates;
 
-        // One save context == one controller == one output asset file, so the canonical
-        // table is scoped to it. Contexts never interleave (Save is a depth-first walk).
+        // Per save context; contexts never interleave (Save is a depth-first walk). A null
+        // canonical table means the module is off for the current context.
         [ThreadStatic] private static object activeContext;
         [ThreadStatic] private static Dictionary<string, Motion> canonicalByHash;
         [ThreadStatic] private static Dictionary<object, string> pendingHash;
-        [ThreadStatic] private static int duplicates;
-        [ThreadStatic] private static bool enabledForContext;
         [ThreadStatic] private static Dictionary<object, int> additiveIds;
+        [ThreadStatic] private static int duplicates;
 
         private sealed class ReferenceComparer : IEqualityComparer<object> {
             internal static readonly ReferenceComparer Instance = new ReferenceComparer();
@@ -77,24 +56,17 @@ namespace FuryPlusPlus {
 
         internal static void Install(Harmony harmony) {
             ClipCurveCompat.DemandCore();
-            ReflectionUtils.Demand(ClipCurveCompat.ClipGetUseOriginalUserClip,
-                "VFClip.GetUseOriginalUserClip(root)");
+            ReflectionUtils.Demand(ClipCurveCompat.ClipGetUseOriginalUserClip, "VFClip.GetUseOriginalUserClip(root)");
             ReflectionUtils.Demand(ClipCurveCompat.ClipGetSourceAsset, "VFMotion.GetSourceAsset()");
             ReflectionUtils.Demand(ClipCurveCompat.ClipGetLengthInSeconds, "VFClip.GetLengthInSeconds()");
             ReflectionUtils.Demand(ClipCurveCompat.ClipIsLooping, "VFClip.IsLooping()");
-            ReflectionUtils.Demand(ClipCurveCompat.ClipGetAdditiveRefPose,
-                "VFClip.GetAdditiveReferencePoseClip()");
+            ReflectionUtils.Demand(ClipCurveCompat.ClipGetAdditiveRefPose, "VFClip.GetAdditiveReferencePoseClip()");
             ReflectionUtils.Demand(ClipCurveCompat.ClipFrameRate, "VFClip.frameRate");
-            ReflectionUtils.Demand(ClipCurveCompat.BindingToEditorCurveBinding,
-                "VFBinding.ToEditorCurveBinding(root)");
+            ReflectionUtils.Demand(ClipCurveCompat.BindingToEditorCurveBinding, "VFBinding.ToEditorCurveBinding(root)");
             ReflectionUtils.Demand(ClipCurveCompat.CurveObjectCurve, "FloatOrObjectCurve.ObjectCurve");
-
-            var save = ReflectionUtils.Demand(
-                ClipCurveCompat.ClipSave,
-                "VFClip.Save(VFSaveContext)");
+            var save = ReflectionUtils.Demand(ClipCurveCompat.ClipSave, "VFClip.Save(VFSaveContext)");
             ReflectionUtils.Demand(ClipCurveCompat.SaveContextBindingRoot, "VFSaveContext.BindingRoot");
-            ReflectionUtils.Demand(ClipCurveCompat.SaveContextReuseSource,
-                "VFSaveContext.ReuseSourceAssets");
+            ReflectionUtils.Demand(ClipCurveCompat.SaveContextReuseSource, "VFSaveContext.ReuseSourceAssets");
 
             harmony.Patch(
                 save,
@@ -109,17 +81,13 @@ namespace FuryPlusPlus {
             try {
                 if (!ReferenceEquals(activeContext, __0)) {
                     activeContext = __0;
-                    enabledForContext = ClipDedupModule.Instance?.Enabled == true;
-                    canonicalByHash = enabledForContext
-                        ? new Dictionary<string, Motion>(StringComparer.Ordinal)
-                        : null;
-                    pendingHash = enabledForContext ? new Dictionary<object, string>() : null;
-                    additiveIds = enabledForContext
-                        ? new Dictionary<object, int>(ReferenceComparer.Instance) : null;
                     duplicates = 0;
+                    var enabled = ClipDedupModule.Instance?.Enabled == true;
+                    canonicalByHash = enabled ? new Dictionary<string, Motion>(StringComparer.Ordinal) : null;
+                    pendingHash = enabled ? new Dictionary<object, string>() : null;
+                    additiveIds = enabled ? new Dictionary<object, int>(ReferenceComparer.Instance) : null;
                 }
-                if (!enabledForContext) return true;
-                if (!IsEligible(__instance, __0)) return true;
+                if (canonicalByHash == null || !IsEligible(__instance, __0)) return true;
                 hash = HashClip(__instance, __0);
                 if (hash == null) return true;
             } catch (Exception e) {
@@ -139,24 +107,21 @@ namespace FuryPlusPlus {
         }
 
         private static void SavePostfix(object __instance, object __0, Motion __result) {
-            if (pendingHash == null || __result == null) return;
-            if (!ReferenceEquals(activeContext, __0)) return;
+            if (pendingHash == null || __result == null || !ReferenceEquals(activeContext, __0)) return;
             if (!pendingHash.TryGetValue(__instance, out var hash)) return;
             pendingHash.Remove(__instance);
             canonicalByHash[hash] = __result;
         }
 
         /**
-         * Clips that can still alias the user's own asset are off limits — Save hands back
-         * that very asset, and merging two of those would drop one user clip's identity.
-         * Proxy clips are VRChat's, never ours to share.
+         * A clip that can still alias the user's own asset is off limits: Save hands back that
+         * very asset, and merging two would drop one user clip's identity. Proxies are VRChat's.
          */
         private static bool IsEligible(object clip, object context) {
             if (ClipCurveCompat.IsProxyClip(clip)) return false;
             if (!(ClipCurveCompat.SaveContextReuseSource.GetValue(context) is bool reuse) || !reuse) return true;
             var bindingRoot = ClipCurveCompat.SaveContextBindingRoot.GetValue(context);
-            if (bindingRoot == null) return false;
-            return ClipCurveCompat.GetUseOriginalUserClip(clip, bindingRoot) == null;
+            return bindingRoot != null && ClipCurveCompat.GetUseOriginalUserClip(clip, bindingRoot) == null;
         }
 
         /** Null = the clip cannot be hashed faithfully; leave it out of the dedup. */
@@ -164,10 +129,8 @@ namespace FuryPlusPlus {
             var bindingRoot = ClipCurveCompat.SaveContextBindingRoot.GetValue(context);
             if (bindingRoot == null) return null;
 
+            // Save clones the source asset (settings, events, bounds, wrap mode) or starts fresh.
             var builder = new StringBuilder();
-
-            // Save either clones the original source asset (carrying its settings, events,
-            // bounds and wrap mode) or starts from a fresh clip — hash whichever base it is.
             if (ClipCurveCompat.ClipGetSourceAsset.Invoke(clip, null) is AnimationClip source) {
                 ClipContentKey.AppendClipFacts(builder, source);
             } else {
@@ -175,14 +138,14 @@ namespace FuryPlusPlus {
             }
 
             // The in-memory state Save writes over that base.
-            builder.Append("rate|").Append(((float)ClipCurveCompat.ClipFrameRate.GetValue(clip))
-                    .ToString("R", CultureInfo.InvariantCulture)).Append('|')
-                .Append(ClipCurveCompat.ClipIsLooping.Invoke(clip, null)).Append('|')
-                .Append(((float)ClipCurveCompat.ClipGetLengthInSeconds.Invoke(clip, null))
-                    .ToString("R", CultureInfo.InvariantCulture)).AppendLine();
+            var frameRate = (float)ClipCurveCompat.ClipFrameRate.GetValue(clip);
+            var looping = ClipCurveCompat.ClipIsLooping.Invoke(clip, null);
+            var length = (float)ClipCurveCompat.ClipGetLengthInSeconds.Invoke(clip, null);
+            builder.Append("rate|").Append(ClipContentKey.Float(frameRate)).Append('|')
+                .Append(looping).Append('|')
+                .Append(ClipContentKey.Float(length)).AppendLine();
 
-            // The additive reference pose is saved as its own asset and referenced by
-            // settings, so only clips pointing at the same one may merge.
+            // The additive reference pose saves as its own asset, so only clips sharing it may merge.
             var additive = ClipCurveCompat.ClipGetAdditiveRefPose.Invoke(clip, null);
             if (additive != null && !additiveIds.ContainsKey(additive)) additiveIds[additive] = additiveIds.Count;
             builder.Append("additive|")
@@ -191,14 +154,12 @@ namespace FuryPlusPlus {
             var entries = new List<(EditorCurveBinding Binding, object Curve)>();
             foreach (var entry in ClipCurveCompat.AllCurvesOf(clip)) {
                 var binding = ClipCurveCompat.TupleBinding(entry);
-                entries.Add((
-                    ClipCurveCompat.ToEditorCurveBinding(binding, bindingRoot),
-                    ClipCurveCompat.TupleCurve(entry)
-                ));
+                entries.Add((ClipCurveCompat.ToEditorCurveBinding(binding, bindingRoot),
+                    ClipCurveCompat.TupleCurve(entry)));
             }
-            ClipContentKey.SortByBinding(entries, entry => entry.Binding);
-            foreach (var entry in entries) {
-                if (!ClipContentKey.TryAppendCurve(builder, entry.Binding, entry.Curve)) return null;
+            entries.Sort((a, b) => ClipContentKey.Compare(a.Binding, b.Binding));
+            foreach (var (binding, curve) in entries) {
+                if (!ClipContentKey.TryAppendCurve(builder, binding, curve)) return null;
             }
             return Hash128.Compute(builder.ToString()).ToString();
         }

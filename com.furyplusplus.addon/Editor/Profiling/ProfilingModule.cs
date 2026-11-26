@@ -1,18 +1,13 @@
 using HarmonyLib;
 
 namespace FuryPlusPlus {
-    /**
-     * Always-on bake profiler: exact per-action durations on every VRCFury build, plus an
-     * opt-in detailed tier (~40 per-method trampolines on VRCFury's hottest internals).
-     * Works on any VRCFury version (Profiling tier).
-     */
+    /** Times every VRCFury action on every bake; detailed profiling adds VRCFury's hottest methods. */
     internal sealed class ProfilingModule : Module<ProfilingModule> {
 
         internal override string Id => "profiling";
         internal override string DisplayName => "Bake profiler";
         internal override ModuleKind Kind => ModuleKind.Cosmetic;
         internal override string SettingsGroup => "Editor visuals";
-        internal override CompatTier RequiredTier => CompatTier.Profiling;
         internal override string Description =>
             "Logs a per-phase timing report after every VRCFury bake. " +
             "Detailed profiling (below) additionally times VRCFury's hottest internals.";

@@ -7,12 +7,10 @@ using UnityEngine;
 
 namespace FuryPlusPlus {
     /**
-     * Snapshots the set of PhysBones once at the beginning of Armature Link. The original
-     * method searches the complete hierarchy for the same set on every wrapper creation
-     * and every move.
+     * Snapshots the avatar's PhysBones by root once per phase. Stock RemoveFromPhysbones scans
+     * the whole hierarchy for the same set on every wrapper creation and every move.
      */
     internal sealed class ArmaturePhysboneIndexModule : Module<ArmaturePhysboneIndexModule> {
-
         internal override string Id => "armaturePhysboneIndex";
         internal override string DisplayName => "Armature PhysBone index";
         internal override ModuleKind Kind => ModuleKind.Speed;
@@ -20,72 +18,40 @@ namespace FuryPlusPlus {
         internal override string Description =>
             "Snapshots the avatar's PhysBones once per phase instead of re-scanning the hierarchy per move.";
 
+        /** PhysBones keyed by the instance id of their root transform. */
+        [ThreadStatic] private static Dictionary<int, List<Component>> active;
+
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
-            ArmatureCompat.EnsureResolved();
-            ArmaturePhysboneIndexPatch.Install(harmony, compat);
-        }
-    }
-
-    internal static class ArmaturePhysboneIndexPatch {
-        private sealed class Context {
-            internal readonly Dictionary<int, List<Component>> ByRoot =
-                new Dictionary<int, List<Component>>();
-        }
-
-        [ThreadStatic] private static Context active;
-
-        internal static void Install(Harmony harmony, VrcfuryCompat compatibility) {
             ArmatureCompat.DemandArmatureLink();
             ArmatureCompat.DemandHapticSockets();
             ReflectionUtils.Demand(ArmatureCompat.RemoveFromPhysbones, "PhysboneUtils.RemoveFromPhysbones(...)");
             ReflectionUtils.Demand(ArmatureCompat.PhysboneType, "VRCPhysBone");
             ReflectionUtils.Demand(ArmatureCompat.PhysboneIgnoreTransforms, "VRCPhysBoneBase.ignoreTransforms");
-            ReflectionUtils.Demand(ArmatureCompat.PhysboneGetRootTransform,
-                "VRCPhysBoneBase.GetRootTransform()");
+            ReflectionUtils.Demand(ArmatureCompat.PhysboneGetRootTransform, "VRCPhysBoneBase.GetRootTransform()");
 
-            harmony.Patch(
-                ArmatureCompat.ArmatureLinkApply,
-                prefix: new HarmonyMethod(typeof(ArmaturePhysboneIndexPatch), nameof(Begin)),
-                finalizer: new HarmonyMethod(typeof(ArmaturePhysboneIndexPatch), nameof(End))
-            );
-            harmony.Patch(
-                ArmatureCompat.HapticSocketsApply,
-                prefix: new HarmonyMethod(typeof(ArmaturePhysboneIndexPatch), nameof(BeginHaptics)),
-                finalizer: new HarmonyMethod(typeof(ArmaturePhysboneIndexPatch), nameof(End))
-            );
-            harmony.Patch(
-                ArmatureCompat.RemoveFromPhysbones,
-                prefix: new HarmonyMethod(typeof(ArmaturePhysboneIndexPatch), nameof(RemoveFromPhysbones))
-            );
+            harmony.Patch(ArmatureCompat.ArmatureLinkApply, prefix: Hook(nameof(Begin)), finalizer: Hook(nameof(End)));
+            harmony.Patch(ArmatureCompat.HapticSocketsApply,
+                prefix: Hook(nameof(BeginHaptics)), finalizer: Hook(nameof(End)));
+            harmony.Patch(ArmatureCompat.RemoveFromPhysbones, prefix: Hook(nameof(RemoveFromPhysbones)));
         }
 
         private static void Begin(object __instance) {
-            BeginWithField(__instance, ArmatureCompat.ArmatureLinkAvatarField);
+            active = BuildIndex(__instance, ArmatureCompat.ArmatureLinkAvatarField);
         }
 
         private static void BeginHaptics(object __instance) {
-            BeginWithField(__instance, ArmatureCompat.HapticSocketsAvatarField);
+            active = BuildIndex(__instance, ArmatureCompat.HapticSocketsAvatarField);
         }
 
-        private static void BeginWithField(object instance, FieldInfo avatarField) {
-            active = null;
-            if (ArmaturePhysboneIndexModule.Instance?.Enabled != true) return;
-
-            try {
-                var avatar = ArmatureCompat.GetAvatar(instance, avatarField);
-                if (avatar == null) return;
-                var context = new Context();
+        private static Dictionary<int, List<Component>> BuildIndex(object service, FieldInfo avatarField) {
+            return ArmatureCompat.BeginPhase(Instance, service, avatarField, "PhysBone index", avatar => {
+                var byRoot = new Dictionary<int, List<Component>>();
                 foreach (var component in avatar.GetComponentsInChildren(ArmatureCompat.PhysboneType, true)) {
-                    if (component == null) continue;
                     var root = ArmatureCompat.PhysboneGetRootTransform.Invoke(component, null) as Transform;
-                    if (root == null) continue;
-                    context.ByRoot.GetOrAddList(root.GetInstanceID()).Add(component);
+                    if (root != null) byRoot.GetOrAddList(root.GetInstanceID()).Add(component);
                 }
-                active = context;
-            } catch (Exception e) {
-                active = null;
-                Log.Warn("PhysBone index fell back to VRCFury: " + e.Message);
-            }
+                return byRoot;
+            });
         }
 
         private static Exception End(Exception __exception) {
@@ -93,18 +59,18 @@ namespace FuryPlusPlus {
             return __exception;
         }
 
+        /** Handles only `force` calls (`__1`); the others first run VRCFury's usage check. */
         private static bool RemoveFromPhysbones(object __0, bool __1) {
-            var context = active;
-            if (context == null || !__1) return true;
+            var byRoot = active;
+            if (byRoot == null || !__1) return true;
 
-            var gameObject = ArmatureCompat.GetGameObject(__0);
+            var gameObject = VfGameObjectCompat.Unwrap(__0);
             if (gameObject == null) return true;
             var transform = gameObject.transform;
 
-            // Only PhysBones rooted on an ancestor can contain this object. Walking the
-            // hierarchy replaces a full PhysBone list scan for every wrapper and move.
+            // Only PhysBones rooted on a strict ancestor can contain this object.
             for (var ancestor = transform.parent; ancestor != null; ancestor = ancestor.parent) {
-                if (!context.ByRoot.TryGetValue(ancestor.GetInstanceID(), out var physbones)) continue;
+                if (!byRoot.TryGetValue(ancestor.GetInstanceID(), out var physbones)) continue;
                 foreach (var component in physbones) {
                     if (component == null) continue;
                     var ignoreTransforms = ArmatureCompat.PhysboneIgnoreTransforms.GetValue(component) as IList;
@@ -118,11 +84,9 @@ namespace FuryPlusPlus {
                             break;
                         }
                     }
-
                     if (!alreadyExcluded) ignoreTransforms.Add(transform);
                 }
             }
-
             return false;
         }
     }

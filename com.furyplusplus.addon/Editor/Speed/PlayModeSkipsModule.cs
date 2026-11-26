@@ -5,19 +5,14 @@ using UnityEngine;
 
 namespace FuryPlusPlus {
     /**
-     * Skips upload-only VRCFury passes during play-mode test builds. Each skipped service
-     * exists solely to satisfy an SDK upload rule or to warn at upload time:
-     *  - FixMipmapStreamingService clones textures + materials (and rewrites material
-     *    references in clips) purely for the SDK's mipmap-streaming validation.
-     *  - FixMenuIconTexturesService resizes/compresses menu icons to SDK limits; the
-     *    Gesture Manager renders original icons fine.
-     *  - FinalValidationService only emits warnings when not actually uploading.
-     * Services whose behavior users legitimately test in play mode (bounding-box fix,
-     * Quest material stripping, audio/contact fixes) are deliberately NOT skipped.
+     * Skips VRCFury services that only serve an SDK upload rule or upload-time warnings during
+     * play-mode builds: FixMipmapStreamingService (clones textures and materials for mipmap
+     * validation), FixMenuIconTexturesService (resizes menu icons) and FinalValidationService
+     * (warnings only). Services users test in play mode (bounds, Quest material stripping,
+     * audio/contact fixes) are deliberately kept.
      */
     internal sealed class PlayModeSkipsModule : Module<PlayModeSkipsModule> {
-        // The skips change the play-mode processed avatar, so they are bake-output
-        // affecting for the bake-cache config key even though uploads are untouched.
+        // The skips change the play-mode avatar, so they count for the bake-cache key.
         internal static readonly ModuleOption SkipMipmapStreaming = new ModuleOption(
             "skipMipmapStreaming", "Skip mipmap-streaming fix (upload-only SDK rule)", true,
             "Skips the texture/material cloning pass that only exists to satisfy upload validation.",
@@ -31,10 +26,6 @@ namespace FuryPlusPlus {
             "Param/contact-count warnings still fire on real uploads.",
             affectsBakeOutput: true);
 
-        private static readonly ModuleOption[] AllOptions = {
-            SkipMipmapStreaming, SkipMenuIconFixes, SkipFinalValidation
-        };
-
         internal override string Id => "playModeSkips";
         internal override string DisplayName => "Play-mode upload-only pass skipping";
         internal override ModuleKind Kind => ModuleKind.Speed;
@@ -42,55 +33,29 @@ namespace FuryPlusPlus {
         internal override string Description =>
             "Skips VRCFury passes that only matter for real uploads when building for play mode. " +
             "Uploads are never affected.";
-
-        internal override IReadOnlyList<ModuleOption> Options => AllOptions;
+        internal override IReadOnlyList<ModuleOption> Options { get; } =
+            new[] { SkipMipmapStreaming, SkipMenuIconFixes, SkipFinalValidation };
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
-            PlayModeSkipsPatch.Install(harmony, compat);
-        }
-    }
-
-    internal static class PlayModeSkipsPatch {
-        internal static void Install(Harmony harmony, VrcfuryCompat compatibility) {
             UploadCompat.DemandCore();
             PlayModeCompat.DemandCore();
 
-            harmony.Patch(
-                PlayModeCompat.MipmapApply,
-                prefix: new HarmonyMethod(typeof(PlayModeSkipsPatch), nameof(SkipMipmap))
-            );
-            harmony.Patch(
-                PlayModeCompat.MenuIconApply,
-                prefix: new HarmonyMethod(typeof(PlayModeSkipsPatch), nameof(SkipMenuIcons))
-            );
-            harmony.Patch(
-                PlayModeCompat.ValidationApply,
-                prefix: new HarmonyMethod(typeof(PlayModeSkipsPatch), nameof(SkipValidation))
-            );
+            harmony.Patch(PlayModeCompat.MipmapApply, prefix: Hook(nameof(SkipMipmap)));
+            harmony.Patch(PlayModeCompat.MenuIconApply, prefix: Hook(nameof(SkipMenuIcons)));
+            harmony.Patch(PlayModeCompat.ValidationApply, prefix: Hook(nameof(SkipValidation)));
         }
 
-        private static bool SkipMipmap() {
-            return !ShouldSkip(PlayModeSkipsModule.SkipMipmapStreaming);
-        }
+        private static bool SkipMipmap() => !ShouldSkip(SkipMipmapStreaming);
+        private static bool SkipMenuIcons() => !ShouldSkip(SkipMenuIconFixes);
+        private static bool SkipValidation() => !ShouldSkip(SkipFinalValidation);
 
-        private static bool SkipMenuIcons() {
-            return !ShouldSkip(PlayModeSkipsModule.SkipMenuIconFixes);
-        }
-
-        private static bool SkipValidation() {
-            return !ShouldSkip(PlayModeSkipsModule.SkipFinalValidation);
-        }
-
-        // Each patched Apply runs once per bake, so these are phase-boundary pref reads.
+        /** Each patched Apply runs once per bake, so these are phase-boundary pref reads. */
         private static bool ShouldSkip(ModuleOption option) {
             try {
-                var module = PlayModeSkipsModule.Instance;
-                if (module == null || !module.Enabled) return false;
-                if (!Settings.IsOptionEnabled(module, option)) return false;
-                if (!Application.isPlaying) return false;
-                // Belt-and-braces against future SDK play-upload hybrids: never skip a
-                // maybe-upload, so a resolution failure assumes uploading.
-                return !UploadCompat.IsActuallyUploading(assumeOnFailure: true);
+                // Never skip a maybe-upload: a failed upload check assumes uploading.
+                var module = Instance;
+                return module != null && module.Enabled && module.IsOn(option) && Application.isPlaying
+                       && !UploadCompat.IsActuallyUploading(assumeOnFailure: true);
             } catch (Exception e) {
                 Log.Warn("Play-mode skip fell back to VRCFury: " + e.Message);
                 return false;

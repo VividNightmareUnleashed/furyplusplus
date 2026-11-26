@@ -18,10 +18,7 @@ namespace FuryPlusPlus.Tests.Editor {
             }
         }
 
-        /**
-         * Every module the loaded VRCFury release is approved for has to install. A failure
-         * here is a reflection or Harmony binding that no longer fits that release.
-         */
+        /** A failure here is a reflection or Harmony binding that no longer fits the installed VRCFury. */
         [Test]
         public void NoEligibleModuleFailsToInstall() {
             var statuses = ModuleRegistry.All
@@ -61,7 +58,7 @@ namespace FuryPlusPlus.Tests.Editor {
         public void DescribeStatesIncludesOptionStates() {
             var module = ModuleRegistry.All.First(candidate => candidate.Options.Count > 0);
             var option = module.Options[0];
-            var key = Settings.OptionKey(module, option);
+            var key = option.KeyFor(module);
             var had = UnityEditor.EditorPrefs.HasKey(key);
             var previous = had && Settings.IsOptionEnabled(module, option);
             try {
@@ -82,8 +79,8 @@ namespace FuryPlusPlus.Tests.Editor {
         [Test]
         public void OutputConfigIgnoresCosmeticModules() {
             // Toggling a cosmetic module must never invalidate bake-cache snapshots.
-            var cosmetic = ModuleRegistry.ByKind(ModuleKind.Cosmetic).First();
-            var key = Settings.ModuleKey(cosmetic);
+            var cosmetic = ModuleRegistry.All.First(module => module.Kind == ModuleKind.Cosmetic);
+            var key = cosmetic.PrefKey;
             var had = UnityEditor.EditorPrefs.HasKey(key);
             var previous = had && UnityEditor.EditorPrefs.GetBool(key, cosmetic.DefaultEnabled);
             try {
@@ -108,7 +105,7 @@ namespace FuryPlusPlus.Tests.Editor {
             var key = option.KeyFor(module);
             var had = UnityEditor.EditorPrefs.HasKey(key);
             var previous = Settings.GetListOption(module, option);
-            var moduleKey = Settings.ModuleKey(module);
+            var moduleKey = module.PrefKey;
             var hadModule = UnityEditor.EditorPrefs.HasKey(moduleKey);
             var moduleWasOn = hadModule && UnityEditor.EditorPrefs.GetBool(moduleKey, module.DefaultEnabled);
             if (!ModuleRegistry.IsActive(module)) {
@@ -128,16 +125,6 @@ namespace FuryPlusPlus.Tests.Editor {
                 else UnityEditor.EditorPrefs.DeleteKey(key);
                 if (hadModule) Settings.SetModuleEnabled(module, moduleWasOn);
                 else UnityEditor.EditorPrefs.DeleteKey(moduleKey);
-            }
-        }
-
-        [Test]
-        public void QualityModulesRequireExactVersion() {
-            foreach (var module in ModuleRegistry.All) {
-                if (module.Kind == ModuleKind.Quality) {
-                    Assert.That(module.RequiredTier, Is.EqualTo(CompatTier.ExactVersion),
-                        $"{module.Id}: Quality modules change VRCFury's output and require an approved exact release pair");
-                }
             }
         }
 

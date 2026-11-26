@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+New VRCFury releases no longer need an approval before Fury++ optimizes with them, and the
+code base is much smaller. Bake output is unchanged.
+
+- **Compatibility:** Fury++ runs with any VRCFury 1.x from 1.1427.0. Each module still
+  checks the VRCFury code it patches and turns itself off if that code changed. Settings
+  notes when VRCFury is newer than the last tested release. The per-release approval list,
+  its 30-day cache and its reload prompts are gone.
+- **Blocklist:** VRCFury releases that break Fury++ without changing the patched code can
+  be listed in `blocklist.json`. Fury++ turns its optimizations off for them after the next
+  script reload. Editor visuals and profiling keep working.
+- **Online checks:** one consent now covers the blocklist and the update check, at most
+  once per Unity session.
+- **Updates:** the in-Editor installer is gone. Fury++ tells you when a new release is out
+  and links its release notes; update through the Creator Companion.
+- **Fixes:**
+  - Batched armature skin rewrite: a failure while committing bone rewrites no longer breaks
+    the build or leaves bones unrewritten. The remaining rewrites go back to VRCFury.
+  - Fast blendshape bake: a failure partway through can no longer leave a mesh half
+    rewritten before VRCFury takes over.
+  - Mobile builds now stop with an explanation when the desktop version was uploaded
+    without Fury++ and this build would change the sync layout. Desktop uploads also record
+    the compressor settings when the parameter passes are skipped.
+  - Settings chips and the profiler report no longer show numbers from an earlier bake.
+  - Choosing "Fail the Build" in the out-of-parameter-space dialog no longer asks a second
+    time.
+  - The toggle-conversion modules check the VRCFury members they use when they install,
+    and 4-bit float pairs no longer require a VRCFury method it never calls.
+  - The bake cache dry run no longer records telemetry when it failed to install.
+- **Retired modules:** the 16 speed modules that VRCFury made unnecessary no longer appear
+  in Settings: ordered path rewrite, fast Armature Link moves, blendshape binding cache and
+  layer-to-tree binding index (VRCFury 1.1372.0); controller layer-list cache and
+  layer-to-tree layer index (1.1364.0); SaveAssets discovery, consolidated asset container,
+  fast controller asset graph, controller parameter index, tracking behaviour index,
+  behaviour container filter, Full Controller merge path cache and motion graph traversal
+  cache (1.1382.0); SaveAssets batching (1.1394.0); covered SPS mesh probe skip (1.1443.0).
+
 ## 1.3.6 (2026-11-23)
 
 Restores full optimization coverage on VRCFury 1.1504.0. VRCFury rewrote its parameter

@@ -5,25 +5,22 @@ using VRC.SDK3.Avatars.Components;
 
 namespace FuryPlusPlus {
     /**
-     * FuryPlusPlus's post-build seam: runs on the fully-built avatar AFTER VRCFury's main
-     * build (VrcPreuploadHook, order −10000) and BEFORE its parameter compressor
-     * (ParameterCompressorHook, int.MaxValue−100) — expression parameters are complete but
-     * not yet compressed, so bits reclaimed here shrink the compressor's work. Hosts the
-     * whole-avatar quality passes in a fixed order; each is gated by its own module.
+     * Runs the whole-avatar parameter passes after VRCFury's main build (order -10000) and
+     * before its parameter compressor (int.MaxValue-100): expression parameters are complete
+     * but not yet compressed, so bits reclaimed here shrink the compressor's work.
      */
     internal class FppPostBuildHook : GuardedPreprocessorPass {
         public override int callbackOrder => 1_000_000;
 
-        // The SDK preprocessor chain may visit a root more than once across triggers; the
-        // whole chain runs within one editor tick, so a delayCall-cleared latch bounds us
-        // to one pass per root per build (mirrors VRCFury's own once-per-object guard).
+        // The SDK chain may visit a root more than once within one editor tick; a
+        // delayCall-cleared latch limits us to one pass per root per build.
         private static readonly HashSet<int> ProcessedThisTick = new HashSet<int>();
         private static bool clearScheduled;
 
         protected override bool Run(GameObject avatarObject) {
             var descriptor = avatarObject.GetComponent<VRCAvatarDescriptor>();
             if (descriptor == null) return true;
-            if (!StripUnusedParamsPass.VrcfuryRanOn(avatarObject)) return true;
+            if (!AvatarPipelineCompat.VrcfuryRanOn(avatarObject)) return true;
 
             if (!ProcessedThisTick.Add(avatarObject.GetInstanceID())) return true;
             if (!clearScheduled) {
@@ -34,28 +31,41 @@ namespace FuryPlusPlus {
                 };
             }
 
-            // Never touch a user asset: post-build the descriptor must reference VRCFury's
-            // generated params copy. Anything else is an unexpected pipeline state.
+            var stripped = new List<string>();
+            var narrowed = new List<string>();
+            // Never touch a user asset: post-build the descriptor must reference VRCFury's copy.
             var paramsAsset = descriptor.expressionParameters;
             var assetPath = paramsAsset == null ? null : AssetDatabase.GetAssetPath(paramsAsset);
             if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Packages/com.vrcfury.temp")) {
                 Log.Warn("Post-build parameter passes skipped: expression parameters are not a " +
                          "VRCFury-generated asset (" +
                          (string.IsNullOrEmpty(assetPath) ? "unsaved" : assetPath) + ").");
-                return true;
+            } else {
+                var index = ParamUsageIndex.Build(descriptor);
+                if (ModuleRegistry.IsOn(StripUnusedParamsModule.Instance)) stripped = StripUnusedParamsPass.Run(descriptor, index);
+                if (ModuleRegistry.IsOn(NarrowIntParamsModule.Instance)) narrowed = NarrowIntParamsPass.Run(descriptor, index);
             }
+            // Runs even when the passes were skipped: the compressor settings still shape the layout.
+            return CheckCrossPlatform(descriptor, stripped, narrowed);
+        }
 
-            var index = ParamUsageIndex.Build(descriptor);
-
-            var stripped = ModuleRegistry.IsOn(StripUnusedParamsModule.Instance)
-                ? StripUnusedParamsPass.Run(descriptor, index)
-                : new List<string>();
-
-            var narrowed = ModuleRegistry.IsOn(NarrowIntParamsModule.Instance)
-                ? NarrowIntParamsPass.Run(descriptor, index)
-                : new List<string>();
-
-            return StripUnusedParamsPass.HandleCrossPlatform(descriptor, stripped, narrowed);
+        /** Records desktop uploads; returns false to fail a mobile build that would desync. */
+        private static bool CheckCrossPlatform(
+            VRCAvatarDescriptor descriptor, List<string> stripped, List<string> narrowed) {
+            var blueprintId = AvatarPipelineCompat.GetBlueprintId(descriptor);
+            var target = EditorUserBuildSettings.activeBuildTarget;
+            if (target == BuildTarget.Android || target == BuildTarget.iOS) {
+                // Only relevant while VRCFury's own mobile parameter alignment is active.
+                if (!EditorPrefs.GetBool("com.vrcfury.alignMobile", true)) return true;
+                if (FppSidecar.VerifyMobileDecision(blueprintId, stripped, out var error, narrowed)) return true;
+                Log.Error(error);
+                return false;
+            }
+            // On gate failure assume not uploading, so no record is written for a build that may not ship.
+            if (UploadCompat.IsActuallyUploading(assumeOnFailure: false)) {
+                FppSidecar.SaveDesktopDecision(blueprintId, stripped, narrowed);
+            }
+            return true;
         }
     }
 }

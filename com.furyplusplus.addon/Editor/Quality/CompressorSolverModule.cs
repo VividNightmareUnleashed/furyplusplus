@@ -2,37 +2,26 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using HarmonyLib;
 using UnityEditor;
-using UnityEngine;
 using VRC.SDK3.Avatars.ScriptableObjects;
+using ControlType = VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionsMenu.Control.ControlType;
 
 namespace FuryPlusPlus {
     /**
-     * Replaces the parameter compressor's greedy solver with an exhaustive search.
-     * Stock walks seven menu-type option sets with an accept-if-half-the-time heuristic
-     * and expands slot counts greedily; this module evaluates every (option set ×
-     * numberSlots × boolSlots) combination that fits under the bit limit and picks the
-     * one with the fewest batches per sync (ties: fewer compressed params, less
-     * aggressive set, lower cost). Runs on desktop builds only — mobile builds replay
-     * the desktop decision from VRCFury's own alignment file, so the solved result
-     * carries over automatically. Any error falls back to the stock solver.
+     * Replaces the compressor's greedy solver with an exhaustive search over every (option set
+     * × numberSlots × boolSlots) under the bit limit, minimizing batches per sync (ties: fewer
+     * compressed params, less aggressive set, lower cost, fewer slots). Desktop only: mobile
+     * replays the desktop decision. Batch counts come through the patched GetBatches, so the
+     * search optimizes the lane-packed / sub-8 geometry directly.
      *
-     * Composes with lane packing / sub-8-bit lanes: the search evaluates batch counts
-     * through the patched GetBatches, so it optimizes the packed geometry directly.
-     *
-     * Known delta: stock's advisory "you could unsync these" warnings are not
-     * reproduced when this solver wins (the strip-unused-params module automates the
-     * main case instead).
+     * Known delta: stock's advisory "you could unsync these" warnings are not reproduced.
      */
     internal sealed class CompressorSolverModule : Module<CompressorSolverModule> {
-
         internal override string Id => "compressorSolver";
         internal override string DisplayName => "Compressor: exhaustive solver";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Parameter compressor (sync bits)";
-        internal override CompatTier RequiredTier => CompatTier.ExactVersion;
         internal override string Description =>
             "Searches every compressor option-set and slot-count combination instead of " +
             "VRCFury's greedy walk, minimizing batches per sync (= sync delay) under the bit " +
@@ -48,59 +37,45 @@ namespace FuryPlusPlus {
             );
         }
 
-        internal override string ReportStats() {
-            return CompressorScope.SolverStats;
-        }
+        internal override string ReportStats() => CompressorScope.SolverStats;
+        internal override void ResetStats() => CompressorScope.ResetStats();
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             return CompressorScope.ReportedSolverBatches > 0
-                ? ($"{CompressorScope.ReportedSolverBatches} batches per sync last bake",
-                    CompressorScope.SolverStats)
+                ? ($"{CompressorScope.ReportedSolverBatches} batches per sync last bake", CompressorScope.SolverStats)
                 : ((string, string)?)null;
         }
     }
 
     internal static class CompressorSolverPatch {
-        private static PropertyInfo controllerLayers;   // VFController.layers
-        private static MethodInfo layerGetDrivers;      // VFLayer.GetBehaviours<VRCAvatarParameterDriver>()
-
         internal static void Resolve() {
             CompressorCompat.DemandCore();
             ReflectionUtils.Demand(CompressorCompat.SolverPublicSolve,
                 "ParameterCompressorSolverService.GetParamsToOptimize()");
-            ReflectionUtils.Demand(CompressorCompat.SolverPrivateSolve,
+            var privateSolve = ReflectionUtils.Demand(CompressorCompat.SolverPrivateSolve,
                 "ParameterCompressorSolverService.GetParamsToOptimize(4 or 5 args)");
             ReflectionUtils.Demand(CompressorCompat.SolverExpressionParams,
                 "ParameterCompressorSolverService.expressionParams");
-            ReflectionUtils.Demand(CompressorCompat.SolverControllers,
-                "ParameterCompressorSolverService.controllers");
-            ReflectionUtils.Demand(CompressorCompat.ExpressionParamsSnapshot,
-                "ExpressionParamsService.GetSnapshot()");
-            ReflectionUtils.Demand(CompressorCompat.ExpressionParamsTotalCost,
-                "ExpressionParamsService.CalcTotalCost()");
+            ReflectionUtils.Demand(CompressorCompat.SolverControllers, "ParameterCompressorSolverService.controllers");
+            ReflectionUtils.Demand(CompressorCompat.ExpressionParamsSnapshot, "ExpressionParamsService.GetSnapshot()");
+            ReflectionUtils.Demand(CompressorCompat.ExpressionParamsTotalCost, "ExpressionParamsService.CalcTotalCost()");
             ReflectionUtils.Demand(CompressorCompat.GetMaxCost, "ExpressionParamsService.GetMaxCost()");
-            var privateSolveParams = CompressorCompat.SolverPrivateSolve.GetParameters();
-            if (!privateSolveParams[0].ParameterType.IsAssignableFrom(
-                    typeof(VRCExpressionParameters.Parameter[]))) {
+            var paramzType = privateSolve.GetParameters()[0].ParameterType;
+            if (!paramzType.IsAssignableFrom(typeof(VRCExpressionParameters.Parameter[]))) {
                 throw new MissingMemberException(
                     "ParameterCompressorSolverService.GetParamsToOptimize(IEnumerable<Parameter>, ...)");
             }
-            ReflectionUtils.Demand(CompressorCompat.ControllersGetAll,
-                "ControllersService.GetAllUsedControllers()");
+            ReflectionUtils.Demand(CompressorCompat.ControllersGetAll, "ControllersService.GetAllUsedControllers()");
             ReflectionUtils.Demand(CompressorCompat.SolverOutputType,
                 "VF.Service.Compressor.ParameterCompressorSolverOutput");
             ReflectionUtils.Demand(CompressorCompat.OutputDecision, "ParameterCompressorSolverOutput.decision");
             ReflectionUtils.Demand(CompressorCompat.OutputOptions, "ParameterCompressorSolverOutput.options");
             ReflectionUtils.Demand(CompressorCompat.SelectionOptionsType, "ParamSelectionOptions");
-            ReflectionUtils.Demand(CompressorCompat.OptionsAllowedMenuTypes,
-                "ParamSelectionOptions.allowedMenuTypes");
+            ReflectionUtils.Demand(CompressorCompat.OptionsAllowedMenuTypes, "ParamSelectionOptions.allowedMenuTypes");
             ReflectionUtils.Demand(CompressorCompat.CompressorMenuItemGet, "CompressorMenuItem.Get()");
-
-            controllerLayers = ReflectionUtils.Demand(
-                CompressorCompat.ControllerLayers, "VFController.layers");
-            layerGetDrivers = ReflectionUtils.Demand(
-                CompressorCompat.LayerGetDrivers,
-                "VFLayer.GetBehaviours<VRCAvatarParameterDriver>()");
+            UploadCompat.DemandCore();
+            ReflectionUtils.Demand(CompressorCompat.ControllerLayers, "VFController.layers");
+            ReflectionUtils.Demand(CompressorCompat.LayerGetDrivers, "VFLayer.GetBehaviours<VRCAvatarParameterDriver>()");
         }
 
         internal static bool Prefix(object __instance, ref object __result) {
@@ -112,52 +87,51 @@ namespace FuryPlusPlus {
                 if (solved == null) return true;
                 __result = solved;
                 return false;
-            } catch (Exception e) {
+            } catch (Exception e) when (!(e is CompressionDeclined)) {
                 Log.Warn("Compressor solver fell back to VRCFury: " + e.Message);
                 return true;
             }
         }
 
-        // The seven option sets stock tries, in stock's least-aggressive-first order.
-        private static readonly VRCExpressionsMenu.Control.ControlType[][] OptionSets = {
-            new[] { VRCExpressionsMenu.Control.ControlType.RadialPuppet },
-            new[] { VRCExpressionsMenu.Control.ControlType.Toggle },
-            new[] { VRCExpressionsMenu.Control.ControlType.RadialPuppet, VRCExpressionsMenu.Control.ControlType.Toggle },
-            new[] { VRCExpressionsMenu.Control.ControlType.TwoAxisPuppet, VRCExpressionsMenu.Control.ControlType.FourAxisPuppet },
-            new[] { VRCExpressionsMenu.Control.ControlType.RadialPuppet, VRCExpressionsMenu.Control.ControlType.TwoAxisPuppet, VRCExpressionsMenu.Control.ControlType.FourAxisPuppet },
-            new[] { VRCExpressionsMenu.Control.ControlType.Toggle, VRCExpressionsMenu.Control.ControlType.TwoAxisPuppet, VRCExpressionsMenu.Control.ControlType.FourAxisPuppet },
-            new[] { VRCExpressionsMenu.Control.ControlType.RadialPuppet, VRCExpressionsMenu.Control.ControlType.Toggle, VRCExpressionsMenu.Control.ControlType.TwoAxisPuppet, VRCExpressionsMenu.Control.ControlType.FourAxisPuppet },
+        /** The user chose "Fail the Build"; this one must reach VRCFury instead of falling back. */
+        private sealed class CompressionDeclined : Exception {
+            internal CompressionDeclined(string message) : base(message) { }
+        }
+
+        // The seven option sets stock tries, least aggressive first.
+        private static readonly ControlType[][] OptionSets = {
+            new[] { ControlType.RadialPuppet },
+            new[] { ControlType.Toggle },
+            new[] { ControlType.RadialPuppet, ControlType.Toggle },
+            new[] { ControlType.TwoAxisPuppet, ControlType.FourAxisPuppet },
+            new[] { ControlType.RadialPuppet, ControlType.TwoAxisPuppet, ControlType.FourAxisPuppet },
+            new[] { ControlType.Toggle, ControlType.TwoAxisPuppet, ControlType.FourAxisPuppet },
+            new[] { ControlType.RadialPuppet, ControlType.Toggle, ControlType.TwoAxisPuppet, ControlType.FourAxisPuppet },
         };
 
         /** Returns the solver output, or null to fall back to the stock solver. */
         private static object Solve(object solver) {
-            // Same inputs as stock GetParamsToOptimize(): detached entry copies, the cost of the
-            // avatar's live parameter asset, and the SDK limit.
+            // Stock's inputs: detached entry copies, the live asset's cost, and the SDK limit.
             var expressionParams = CompressorCompat.SolverExpressionParams.GetValue(solver);
             var paramz = (VRCExpressionParameters.Parameter[])ReflectionUtils.InvokeUnwrapped(
                 CompressorCompat.ExpressionParamsSnapshot, expressionParams, null);
             var originalCost = (int)ReflectionUtils.InvokeUnwrapped(
                 CompressorCompat.ExpressionParamsTotalCost, expressionParams, null);
             var maxCost = (int)CompressorCompat.GetMaxCost.Invoke(null, null);
-            if (originalCost <= maxCost) {
-                return CompressorCompat.NewSolverOutput();
-            }
+            if (originalCost <= maxCost) return CompressorCompat.NewSolverOutput();
 
             var addDriven = CollectAddDrivenParams(solver);
 
+            // Lexicographic ranking key, lower is better.
+            var best = (Batches: int.MaxValue, Compressed: int.MaxValue, Set: int.MaxValue,
+                Cost: int.MaxValue, Slots: int.MaxValue);
             object bestDecision = null;
-            var bestBatches = int.MaxValue;
-            var bestCost = int.MaxValue;
-            var bestCompressCount = int.MaxValue;
-            var bestSetIndex = int.MaxValue;
-            var bestSlots = int.MaxValue;
             var bestNumberSlots = 0;
             var bestBoolSlots = 0;
-            VRCExpressionsMenu.Control.ControlType[] bestSet = null;
             var evaluated = 0;
 
             for (var setIndex = 0; setIndex < OptionSets.Length; setIndex++) {
-                var allowed = new HashSet<VRCExpressionsMenu.Control.ControlType>(OptionSets[setIndex]);
+                var allowed = new HashSet<ControlType>(OptionSets[setIndex]);
                 var decision = ReflectionUtils.InvokeUnwrapped(CompressorCompat.SolverPrivateSolve, solver,
                     CompressorCompat.PrivateSolveArgs(paramz, allowed, addDriven, originalCost));
                 var compress = (IList<VRCExpressionParameters.Parameter>)
@@ -166,11 +140,13 @@ namespace FuryPlusPlus {
 
                 var boolCount = compress.Count(p => p.valueType == VRCExpressionParameters.ValueType.Bool);
                 var numberCount = compress.Count - boolCount;
+                var minNumberSlots = numberCount > 0 ? 1 : 0;
                 var maxNumberSlots = Math.Min(numberCount, 32);
+                var minBoolSlots = boolCount > 0 ? 1 : 0;
                 var maxBoolSlots = Math.Min(boolCount, 255);
 
-                for (var numberSlots = numberCount > 0 ? 1 : 0; numberSlots <= (numberCount > 0 ? maxNumberSlots : 0); numberSlots++) {
-                    for (var boolSlots = boolCount > 0 ? 1 : 0; boolSlots <= (boolCount > 0 ? maxBoolSlots : 0); boolSlots++) {
+                for (var numberSlots = minNumberSlots; numberSlots <= maxNumberSlots; numberSlots++) {
+                    for (var boolSlots = minBoolSlots; boolSlots <= maxBoolSlots; boolSlots++) {
                         CompressorCompat.DecisionNumberSlots.SetValue(decision, numberSlots);
                         CompressorCompat.DecisionBoolSlots.SetValue(decision, boolSlots);
                         var cost = (int)CompressorCompat.DecisionGetFinalCost
@@ -179,25 +155,11 @@ namespace FuryPlusPlus {
                         var batches = (int)CompressorCompat.DecisionGetBatchCount.Invoke(decision, null);
                         evaluated++;
 
-                        var better =
-                            batches < bestBatches
-                            || (batches == bestBatches && compress.Count < bestCompressCount)
-                            || (batches == bestBatches && compress.Count == bestCompressCount
-                                && setIndex < bestSetIndex)
-                            || (batches == bestBatches && compress.Count == bestCompressCount
-                                && setIndex == bestSetIndex && cost < bestCost)
-                            || (batches == bestBatches && compress.Count == bestCompressCount
-                                && setIndex == bestSetIndex && cost == bestCost
-                                && numberSlots + boolSlots < bestSlots);
-                        if (!better) continue;
-                        bestBatches = batches;
-                        bestCost = cost;
-                        bestCompressCount = compress.Count;
-                        bestSetIndex = setIndex;
-                        bestSlots = numberSlots + boolSlots;
+                        var key = (batches, compress.Count, setIndex, cost, numberSlots + boolSlots);
+                        if (key.CompareTo(best) >= 0) continue;
+                        best = key;
                         bestNumberSlots = numberSlots;
                         bestBoolSlots = boolSlots;
-                        bestSet = OptionSets[setIndex];
                         bestDecision = decision;
                     }
                 }
@@ -215,33 +177,39 @@ namespace FuryPlusPlus {
                 var msg = $"Your avatar is out of space for parameters! Your avatar uses {originalCost}/{maxCost} bits." +
                           " VRCFury can compress your parameters to fit, at the expense of slightly slower toggle" +
                           " syncing in game. Is this okay?\n\n(Solved by FuryPlusPlus: " +
-                          $"{bestBatches} batches per sync, {bestCost}/{maxCost} bits.)";
-                var ok = EditorUtility.DisplayDialog("Out of parameter space", msg,
-                    "Ok (Accept Compression)", "Fail the Build");
-                if (!ok) return null; // stock solver runs and applies its own failure flow
+                          $"{best.Batches} batches per sync, {best.Cost}/{maxCost} bits.)";
+                if (!EditorUtility.DisplayDialog("Out of parameter space", msg,
+                        "Ok (Accept Compression)", "Fail the Build")) {
+                    // As stock after "Fail the Build": fail an upload, compress nothing otherwise.
+                    // Handing back to the stock solver would ask the same question again.
+                    if (UploadCompat.IsActuallyUploading(assumeOnFailure: true)) {
+                        throw new CompressionDeclined($"Your avatar is out of space for parameters! Your avatar uses "
+                            + $"{originalCost}/{maxCost} bits. Ask your avatar creator, or the creator of the last "
+                            + "prop you've added, if there are any parameters you can remove to make space.");
+                    }
+                    return CompressorCompat.NewSolverOutput();
+                }
             }
 
             var output = CompressorCompat.NewSolverOutput();
             CompressorCompat.OutputDecision.SetValue(output, bestDecision);
             var options = CompressorCompat.NewSelectionOptions();
-            CompressorCompat.OptionsAllowedMenuTypes.SetValue(options,
-                new List<VRCExpressionsMenu.Control.ControlType>(bestSet));
+            CompressorCompat.OptionsAllowedMenuTypes.SetValue(options, new List<ControlType>(OptionSets[best.Set]));
             CompressorCompat.OutputOptions.SetValue(output, options);
 
-            CompressorScope.LastSolverBatches = bestBatches;
+            CompressorScope.LastSolverBatches = best.Batches;
             CompressorScope.LastSolverImprovement =
-                $"{bestBatches} batches per sync at {bestCost}/{maxCost} bits " +
-                $"({bestCompressCount} params compressed, {evaluated} combinations searched)";
+                $"{best.Batches} batches per sync at {best.Cost}/{maxCost} bits " +
+                $"({best.Compressed} params compressed, {evaluated} combinations searched)";
             return output;
         }
 
         private static ISet<string> CollectAddDrivenParams(object solver) {
             var addDriven = new HashSet<string>();
             var controllers = CompressorCompat.SolverControllers.GetValue(solver);
-            foreach (var controller in (IEnumerable)CompressorCompat.ControllersGetAll
-                         .Invoke(controllers, null)) {
-                foreach (var layer in (IEnumerable)controllerLayers.GetValue(controller)) {
-                    foreach (var behaviour in (IEnumerable)layerGetDrivers.Invoke(layer, null)) {
+            foreach (var controller in (IEnumerable)CompressorCompat.ControllersGetAll.Invoke(controllers, null)) {
+                foreach (var layer in (IEnumerable)CompressorCompat.ControllerLayers.GetValue(controller)) {
+                    foreach (var behaviour in (IEnumerable)CompressorCompat.LayerGetDrivers.Invoke(layer, null)) {
                         if (!(behaviour is VRC.SDK3.Avatars.Components.VRCAvatarParameterDriver driver)) continue;
                         foreach (var parameter in driver.parameters) {
                             if (parameter.type == VRC.SDKBase.VRC_AvatarParameterDriver.ChangeType.Add) {

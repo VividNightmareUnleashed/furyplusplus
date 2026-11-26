@@ -3,181 +3,113 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using UnityEditor;
 using UnityEngine;
 
 namespace FuryPlusPlus {
     /**
-     * Lazy area holder for VRCFury's clip/curve surface shared by the clip-facing quality
-     * and speed modules. A rename in VRCFury is then fixed here instead of in every pass.
-     * Members stay null on resolution failure; consuming modules Demand what they need from
-     * their own Install (fail-closed). The curve-tuple FieldInfos are cached here so
-     * per-curve loops never touch the member tables.
-     *
-     * As of VRCFury 1.1382 clips are detached in-memory VFClip objects rather than
-     * AnimationClip assets, and their curve keys are VFBinding (a resolved-object handle)
-     * rather than EditorCurveBinding. VFBinding is a struct, so bindings travel through
-     * here boxed as object — safe as dictionary/set keys because it overrides Equals and
-     * GetHashCode.
+     * VRCFury's clip/curve surface (VFClip, VFBinding, FloatOrObjectCurve) for the clip-facing
+     * modules. Members stay null when unresolved; consumers Demand what they use from Install().
+     * VFBinding is a struct travelling boxed as object; it overrides Equals and GetHashCode, so
+     * it is safe as a dictionary or set key.
      */
     internal static class ClipCurveCompat {
+        private const BindingFlags InstanceFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         private static bool resolved;
 
-        // ---- controllers ----
-        internal static MethodInfo GetAllUsedControllers;   // ControllersService.GetAllUsedControllers()
-        internal static MethodInfo ControllerGetClips;      // VFController.GetClips(IEnumerable<VFLayer>)
-        internal static MethodInfo ControllerGetLayers;     // VFController.GetLayers()
+        internal static MethodInfo GetAllUsedControllers, ControllerGetClips, ControllerGetLayers;
 
-        // ---- VFClip (all instance members now) ----
-        internal static Type ClipType;                      // VF.Utils.Controller.VFClip
-        internal static MethodInfo ClipGetAllCurves;        // VFClip.GetAllCurves(filter = null) since 1.1459.0
-        private static object[] clipGetAllCurvesArgs;       // null, or { null } for the optional filter
-        internal static MethodInfo ClipGetAllBindings;     // VFClip.GetAllBindings()
-        internal static MethodInfo ClipSetCurves;           // VFClip.SetCurves(IEnumerable<(VFBinding, curve)>)
-        internal static MethodInfo ClipIsProxyClip;         // VFClip.IsProxyClip()
-        internal static MethodInfo ClipGetUseOriginalUserClip; // VFClip.GetUseOriginalUserClip(VFGameObject)
-        internal static MethodInfo ClipGetSourceAsset;      // VFMotion.GetSourceAsset()
-        internal static PropertyInfo ClipName;              // VFClip.name
-        internal static MethodInfo ClipGetLengthInSeconds;  // VFClip.GetLengthInSeconds()
-        internal static MethodInfo ClipIsLooping;           // VFClip.IsLooping()
-        internal static MethodInfo ClipGetAdditiveRefPose;  // VFClip.GetAdditiveReferencePoseClip()
-        internal static FieldInfo ClipFrameRate;            // VFClip.frameRate
-        internal static PropertyInfo SaveContextBindingRoot;
-        internal static PropertyInfo SaveContextReuseSource;
-        internal static MethodInfo ClipSave;
+        internal static Type ClipType;
+        internal static MethodInfo ClipGetAllCurves, ClipGetAllBindings, ClipSetCurves, ClipIsProxyClip,
+            ClipGetUseOriginalUserClip, ClipGetSourceAsset, ClipGetLengthInSeconds, ClipIsLooping,
+            ClipGetAdditiveRefPose, ClipSave;
+        internal static FieldInfo ClipFrameRate;
+        internal static PropertyInfo SaveContextBindingRoot, SaveContextReuseSource;
+        /** { null } when GetAllCurves takes its optional filter (VRCFury 1.1459.0+), else null. */
+        private static object[] clipGetAllCurvesArgs;
 
-        // ---- curve tuple: (VFBinding, FloatOrObjectCurve) ----
+        // (VFBinding, FloatOrObjectCurve) tuples, and the typed list SetCurves takes
         internal static Type CurveTupleType;
-        internal static FieldInfo CurveTupleItem1;
-        internal static FieldInfo CurveTupleItem2;
-        internal static PropertyInfo CurveIsFloat;          // FloatOrObjectCurve.IsFloat
-        internal static PropertyInfo CurveFloatCurve;       // FloatOrObjectCurve.FloatCurve
-        internal static PropertyInfo CurveObjectCurve;      // FloatOrObjectCurve.ObjectCurve
-
-        // ---- VFBinding ----
-        internal static Type BindingType;                   // VF.Utils.VFBinding
-        internal static PropertyInfo BindingPropertyName;
-        internal static PropertyInfo BindingClrType;        // VFBinding.type
-        internal static PropertyInfo BindingTarget;         // VFBinding.target → VFGameObject
-        internal static MethodInfo BindingIsAnimatorBinding;
-        internal static MethodInfo BindingTryGetCurrentFloat; // (VFGameObject, out float)
-        internal static MethodInfo BindingNormalize;        // (bool combineRotation)
-        internal static MethodInfo BindingGetDebugPath;     // (VFGameObject root)
-        internal static MethodInfo BindingToEditorCurveBinding; // (VFGameObject root)
-
-        // ---- VFGameObject ----
-        internal static MethodInfo WrapGameObjectOp;        // op_Implicit(GameObject) -> VFGameObject
-
-        // A List<(VFBinding, FloatOrObjectCurve)> ctor, for handing SetCurves a typed batch.
+        internal static FieldInfo CurveTupleItem1, CurveTupleItem2;
+        internal static PropertyInfo CurveIsFloat, CurveFloatCurve, CurveObjectCurve;
         private static Type curveListType;
+
+        internal static Type BindingType;
+        internal static PropertyInfo BindingPropertyName, BindingTarget;
+        internal static MethodInfo BindingIsAnimatorBinding, BindingTryGetCurrentFloat, BindingNormalize,
+            BindingGetDebugPath, BindingToEditorCurveBinding;
+
+        /** VFGameObject's implicit conversion from GameObject; its constructor is private. */
+        internal static MethodInfo WrapGameObjectOp;
 
         internal static void EnsureResolved() {
             if (resolved) return;
             resolved = true;
 
-            var controllersServiceType = ReflectionUtils.FindType("VF.Service.ControllersService");
-            GetAllUsedControllers = controllersServiceType == null ? null : ReflectionUtils.FindUniqueMethod(
-                controllersServiceType, "GetAllUsedControllers",
-                method => method.GetParameters().Length == 0);
-
-            var vfControllerType = ReflectionUtils.FindType("VF.Utils.Controller.VFController");
-            if (vfControllerType != null) {
-                ControllerGetClips = ReflectionUtils.FindUniqueMethod(vfControllerType, "GetClips",
-                    method => method.GetParameters().Length == 1);
-                ControllerGetLayers = ReflectionUtils.FindUniqueMethod(vfControllerType, "GetLayers",
-                    method => method.GetParameters().Length == 0);
-            }
+            GetAllUsedControllers = Method(
+                ReflectionUtils.FindType("VF.Service.ControllersService"), "GetAllUsedControllers", 0);
+            var controllerType = ReflectionUtils.FindType("VF.Utils.Controller.VFController");
+            ControllerGetClips = Method(controllerType, "GetClips", 1);
+            ControllerGetLayers = Method(controllerType, "GetLayers", 0);
 
             ClipType = ReflectionUtils.FindType("VF.Utils.Controller.VFClip");
-            if (ClipType != null) {
-                // VRCFury 1.1459.0 added an optional binding filter; null keeps every curve.
-                ClipGetAllCurves = ReflectionUtils.FindUniqueMethod(ClipType, "GetAllCurves",
-                    method => method.GetParameters().Length == 0
-                              || (method.GetParameters().Length == 1
-                                  && method.GetParameters()[0].IsOptional
-                                  && !method.GetParameters()[0].ParameterType.IsValueType));
-                clipGetAllCurvesArgs = ClipGetAllCurves?.GetParameters().Length == 1
-                    ? new object[] { null }
-                    : null;
-                ClipGetAllBindings = ReflectionUtils.FindUniqueMethod(ClipType, "GetAllBindings",
-                    method => method.GetParameters().Length == 0);
-                ClipSetCurves = ReflectionUtils.FindUniqueMethod(ClipType, "SetCurves",
-                    method => method.GetParameters().Length == 1);
-                ClipIsProxyClip = ReflectionUtils.FindUniqueMethod(ClipType, "IsProxyClip",
-                    method => method.GetParameters().Length == 0);
-                ClipGetUseOriginalUserClip = ReflectionUtils.FindUniqueMethod(ClipType, "GetUseOriginalUserClip",
-                    method => method.GetParameters().Length == 1);
-                ClipGetSourceAsset = ReflectionUtils.FindUniqueMethod(ClipType, "GetSourceAsset",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    method => method.GetParameters().Length == 0);
-                ClipName = ClipType.GetProperty("name",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                ClipGetLengthInSeconds = ReflectionUtils.FindUniqueMethod(ClipType, "GetLengthInSeconds",
-                    method => method.GetParameters().Length == 0);
-                ClipIsLooping = ReflectionUtils.FindUniqueMethod(ClipType, "IsLooping",
-                    method => method.GetParameters().Length == 0);
-                ClipGetAdditiveRefPose = ReflectionUtils.FindUniqueMethod(ClipType,
-                    "GetAdditiveReferencePoseClip", method => method.GetParameters().Length == 0);
-                ClipFrameRate = ClipType.GetField("frameRate",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            }
+            ClipGetAllCurves = ReflectionUtils.FindUniqueMethod(ClipType, "GetAllCurves", method => {
+                var parameters = method.GetParameters();
+                return parameters.Length == 0
+                       || (parameters.Length == 1 && parameters[0].IsOptional
+                           && !parameters[0].ParameterType.IsValueType);
+            });
+            clipGetAllCurvesArgs = ClipGetAllCurves?.GetParameters().Length == 1 ? new object[] { null } : null;
+            ClipGetAllBindings = Method(ClipType, "GetAllBindings", 0);
+            ClipSetCurves = Method(ClipType, "SetCurves", 1);
+            ClipIsProxyClip = Method(ClipType, "IsProxyClip", 0);
+            ClipGetUseOriginalUserClip = Method(ClipType, "GetUseOriginalUserClip", 1);
+            ClipGetSourceAsset = ReflectionUtils.FindUniqueMethod(ClipType, "GetSourceAsset", InstanceFlags,
+                method => method.GetParameters().Length == 0);
+            ClipGetLengthInSeconds = Method(ClipType, "GetLengthInSeconds", 0);
+            ClipIsLooping = Method(ClipType, "IsLooping", 0);
+            ClipGetAdditiveRefPose = Method(ClipType, "GetAdditiveReferencePoseClip", 0);
+            ClipFrameRate = ClipType?.GetField("frameRate", InstanceFlags);
 
             var saveContextType = ReflectionUtils.FindType("VF.Utils.Controller.VFSaveContext");
-            if (saveContextType != null) {
-                const BindingFlags instance =
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-                SaveContextBindingRoot = saveContextType.GetProperty("BindingRoot", instance);
-                SaveContextReuseSource = saveContextType.GetProperty("ReuseSourceAssets", instance);
-                ClipSave = ClipType == null ? null : ReflectionUtils.FindUniqueMethod(
-                    ClipType,
-                    "Save",
-                    method => method.GetParameters().Length == 1
-                              && method.GetParameters()[0].ParameterType == saveContextType
-                              && typeof(Motion).IsAssignableFrom(method.ReturnType)
-                );
-            }
+            SaveContextBindingRoot = saveContextType?.GetProperty("BindingRoot", InstanceFlags);
+            SaveContextReuseSource = saveContextType?.GetProperty("ReuseSourceAssets", InstanceFlags);
+            ClipSave = ReflectionUtils.FindUniqueMethod(ClipType, "Save",
+                method => method.GetParameters().Length == 1
+                          && method.GetParameters()[0].ParameterType == saveContextType
+                          && typeof(Motion).IsAssignableFrom(method.ReturnType));
 
             CurveTupleType = ClipGetAllCurves?.ReturnType.GetElementType();
             CurveTupleItem1 = CurveTupleType?.GetField("Item1");
             CurveTupleItem2 = CurveTupleType?.GetField("Item2");
             curveListType = CurveTupleType == null ? null : typeof(List<>).MakeGenericType(CurveTupleType);
-
             var curveType = ReflectionUtils.FindType("VF.Utils.FloatOrObjectCurve");
             CurveIsFloat = curveType?.GetProperty("IsFloat");
             CurveFloatCurve = curveType?.GetProperty("FloatCurve");
             CurveObjectCurve = curveType?.GetProperty("ObjectCurve");
 
             BindingType = ReflectionUtils.FindType("VF.Utils.VFBinding");
-            if (BindingType != null) {
-                const BindingFlags instance =
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-                BindingPropertyName = BindingType.GetProperty("propertyName", instance);
-                BindingClrType = BindingType.GetProperty("type", instance);
-                BindingTarget = BindingType.GetProperty("target", instance);
-                BindingIsAnimatorBinding = ReflectionUtils.FindUniqueMethod(BindingType, "IsAnimatorBinding",
-                    method => !method.IsStatic && method.GetParameters().Length == 0);
-                BindingTryGetCurrentFloat = ReflectionUtils.FindUniqueMethod(BindingType, "TryGetCurrentFloat",
-                    method => method.GetParameters().Length == 2);
-                BindingNormalize = ReflectionUtils.FindUniqueMethod(BindingType, "Normalize",
-                    method => method.GetParameters().Length == 1);
-                BindingGetDebugPath = ReflectionUtils.FindUniqueMethod(BindingType, "GetDebugPath",
-                    method => method.GetParameters().Length == 1);
-                BindingToEditorCurveBinding = ReflectionUtils.FindUniqueMethod(
-                    BindingType, "ToEditorCurveBinding",
-                    method => method.GetParameters().Length == 1
-                              && method.ReturnType == typeof(UnityEditor.EditorCurveBinding));
-            }
+            BindingPropertyName = BindingType?.GetProperty("propertyName", InstanceFlags);
+            BindingTarget = BindingType?.GetProperty("target", InstanceFlags);
+            BindingIsAnimatorBinding = ReflectionUtils.FindUniqueMethod(BindingType, "IsAnimatorBinding",
+                method => !method.IsStatic && method.GetParameters().Length == 0);
+            BindingTryGetCurrentFloat = Method(BindingType, "TryGetCurrentFloat", 2);
+            BindingNormalize = Method(BindingType, "Normalize", 1);
+            BindingGetDebugPath = Method(BindingType, "GetDebugPath", 1);
+            BindingToEditorCurveBinding = ReflectionUtils.FindUniqueMethod(BindingType, "ToEditorCurveBinding",
+                method => method.GetParameters().Length == 1 && method.ReturnType == typeof(EditorCurveBinding));
 
             VfGameObjectCompat.EnsureResolved();
             var vfGameObjectType = VfGameObjectCompat.VfGameObjectType;
-            // The VFGameObject constructor is private; the public implicit conversion from
-            // GameObject is the only supported way in.
-            WrapGameObjectOp = vfGameObjectType == null ? null : ReflectionUtils.FindUniqueMethod(
-                vfGameObjectType, "op_Implicit",
+            WrapGameObjectOp = ReflectionUtils.FindUniqueMethod(vfGameObjectType, "op_Implicit",
                 method => method.IsStatic
                           && method.ReturnType == vfGameObjectType
                           && method.GetParameters().Length == 1
                           && method.GetParameters()[0].ParameterType == typeof(GameObject));
         }
+
+        private static MethodInfo Method(Type type, string name, int parameterCount) =>
+            ReflectionUtils.FindUniqueMethod(type, name, method => method.GetParameters().Length == parameterCount);
 
         /** The surface every clip-walking consumer shares; call from Install(). */
         internal static void DemandCore() {
@@ -198,62 +130,36 @@ namespace FuryPlusPlus {
             ReflectionUtils.Demand(WrapGameObjectOp, "VFGameObject op_Implicit(GameObject)");
         }
 
-        // ---- typed accessors (hot per-curve loops; no member-table lookups) ----
+        // ---- curve tuples ----
 
-        /** Boxed VF.Utils.VFBinding. Safe as a dictionary/set key: Equals+GetHashCode are overridden. */
-        internal static object TupleBinding(object entry) {
-            return CurveTupleItem1.GetValue(entry);
-        }
+        /** The entry's boxed VFBinding. */
+        internal static object TupleBinding(object entry) => CurveTupleItem1.GetValue(entry);
 
-        internal static object TupleCurve(object entry) {
-            return CurveTupleItem2.GetValue(entry);
-        }
+        internal static object TupleCurve(object entry) => CurveTupleItem2.GetValue(entry);
 
-        internal static bool IsFloat(object curve) {
-            return (bool)CurveIsFloat.GetValue(curve);
-        }
+        internal static bool IsFloat(object curve) => (bool)CurveIsFloat.GetValue(curve);
 
-        internal static AnimationCurve FloatCurveOf(object curve) {
-            return CurveFloatCurve.GetValue(curve) as AnimationCurve;
-        }
+        internal static AnimationCurve FloatCurveOf(object curve) => CurveFloatCurve.GetValue(curve) as AnimationCurve;
 
-        internal static UnityEditor.ObjectReferenceKeyframe[] ObjectCurveOf(object curve) {
-            return CurveObjectCurve.GetValue(curve) as UnityEditor.ObjectReferenceKeyframe[];
-        }
+        internal static ObjectReferenceKeyframe[] ObjectCurveOf(object curve) =>
+            CurveObjectCurve.GetValue(curve) as ObjectReferenceKeyframe[];
 
         // ---- VFBinding ----
 
-        internal static string PropertyNameOf(object binding) {
-            return BindingPropertyName.GetValue(binding) as string;
-        }
+        internal static string PropertyNameOf(object binding) => BindingPropertyName.GetValue(binding) as string;
 
-        internal static Type ClrTypeOf(object binding) {
-            return BindingClrType?.GetValue(binding) as Type;
-        }
+        /** The boxed VFGameObject the binding resolves to (null when unresolved); a valid dictionary key. */
+        internal static object TargetOf(object binding) => BindingTarget?.GetValue(binding);
 
         /**
-         * The scene object this binding resolves to, as a boxed VFGameObject — null when the
-         * binding is unresolved. Usable as a dictionary key (VFGameObject overrides Equals and
-         * GetHashCode), which is what lets consumers bucket bindings by target instead of
-         * rescanning the whole binding list per object.
+         * Animator-stream bindings (AAPs, humanoid muscles): parameters rather than scene
+         * properties. VRCFury's own test, which correctly excludes an Animator's m_Enabled.
          */
-        internal static object TargetOf(object binding) {
-            return BindingTarget?.GetValue(binding);
-        }
+        internal static bool IsAnimatorBinding(object binding) => (bool)BindingIsAnimatorBinding.Invoke(binding, null);
 
         /**
-         * True for animator-stream bindings (AAPs and humanoid muscles) — parameters rather
-         * than scene properties. VRCFury's own test, which correctly excludes an Animator's
-         * m_Enabled (that one really is a scene property).
-         */
-        internal static bool IsAnimatorBinding(object binding) {
-            return (bool)BindingIsAnimatorBinding.Invoke(binding, null);
-        }
-
-        /**
-         * The avatar's current (resting) value for this binding. Delegates to VRCFury, which
-         * suppresses material property drawers around the lookup — going through
-         * AnimationUtility directly here would be markedly slower on material bindings.
+         * The avatar's resting value for the binding. VRCFury suppresses material property
+         * drawers around the lookup, which makes it much faster than AnimationUtility here.
          */
         internal static bool TryGetRestValue(object binding, object vfAvatarRoot, out float value) {
             var args = new[] { vfAvatarRoot, null };
@@ -262,10 +168,9 @@ namespace FuryPlusPlus {
             return found;
         }
 
-        /** Matches the normalization VRCFury applies to the bindings it indexes per layer. */
-        internal static object Normalize(object binding, bool combineRotation) {
-            return BindingNormalize.Invoke(binding, new object[] { combineRotation });
-        }
+        /** The normal form VRCFury indexes each layer's bindings under. */
+        internal static object Normalize(object binding, bool combineRotation) =>
+            BindingNormalize.Invoke(binding, new object[] { combineRotation });
 
         internal static string DebugPathOf(object binding) {
             if (BindingGetDebugPath == null) return "";
@@ -276,63 +181,40 @@ namespace FuryPlusPlus {
             }
         }
 
-        /**
-         * The binding as it will actually be written into the saved AnimationClip — the form
-         * ClipContentKey serializes, so content keys stay comparable with what lands on disk.
-         */
-        internal static UnityEditor.EditorCurveBinding ToEditorCurveBinding(object binding, object vfRoot) {
-            return (UnityEditor.EditorCurveBinding)BindingToEditorCurveBinding
-                .Invoke(binding, new[] { vfRoot });
-        }
+        /** The binding as it is written into the saved AnimationClip. */
+        internal static EditorCurveBinding ToEditorCurveBinding(object binding, object vfRoot) =>
+            (EditorCurveBinding)BindingToEditorCurveBinding.Invoke(binding, new[] { vfRoot });
 
-        internal static object WrapGameObject(GameObject gameObject) {
-            if (gameObject == null || WrapGameObjectOp == null) return null;
-            return WrapGameObjectOp.Invoke(null, new object[] { gameObject });
-        }
+        internal static object WrapGameObject(GameObject gameObject) =>
+            gameObject == null || WrapGameObjectOp == null
+                ? null
+                : WrapGameObjectOp.Invoke(null, new object[] { gameObject });
 
         // ---- VFClip ----
 
-        internal static Array AllCurvesOf(object clip) {
-            return (Array)ClipGetAllCurves.Invoke(clip, clipGetAllCurvesArgs);
-        }
+        internal static Array AllCurvesOf(object clip) => (Array)ClipGetAllCurves.Invoke(clip, clipGetAllCurvesArgs);
 
-        internal static Array AllBindingsOf(object clip) {
-            return (Array)ClipGetAllBindings.Invoke(clip, null);
-        }
+        internal static Array AllBindingsOf(object clip) => (Array)ClipGetAllBindings.Invoke(clip, null);
 
-        internal static bool IsProxyClip(object clip) {
-            return (bool)ClipIsProxyClip.Invoke(clip, null);
-        }
+        internal static bool IsProxyClip(object clip) => (bool)ClipIsProxyClip.Invoke(clip, null);
 
-        internal static object GetUseOriginalUserClip(object clip, object vfBindingRoot) {
-            return ClipGetUseOriginalUserClip.Invoke(clip, new[] { vfBindingRoot });
-        }
+        internal static object GetUseOriginalUserClip(object clip, object vfBindingRoot) =>
+            ClipGetUseOriginalUserClip.Invoke(clip, new[] { vfBindingRoot });
 
-        /**
-         * Builds the typed List<(VFBinding, FloatOrObjectCurve)> SetCurves wants. A null
-         * curve removes that binding, which is how both strip passes delete curves.
-         */
-        internal static object NewCurveBatch() {
-            return Activator.CreateInstance(curveListType);
-        }
+        /** A typed List<(VFBinding, FloatOrObjectCurve)> for SetCurves; a null curve removes that binding. */
+        internal static object NewCurveBatch() => Activator.CreateInstance(curveListType);
 
-        internal static void AddToBatch(object batch, object binding, object curve) {
-            var tuple = Activator.CreateInstance(CurveTupleType, binding, curve);
-            ((IList)batch).Add(tuple);
-        }
+        internal static void AddToBatch(object batch, object binding, object curve) =>
+            ((IList)batch).Add(Activator.CreateInstance(CurveTupleType, binding, curve));
 
-        internal static void SetCurves(object clip, object batch) {
-            ClipSetCurves.Invoke(clip, new[] { batch });
-        }
+        internal static void SetCurves(object clip, object batch) => ClipSetCurves.Invoke(clip, new[] { batch });
 
-        /** Every clip reachable from one VFController/VFAvatarController wrapper. */
-        internal static IEnumerable ClipsFrom(object vfController) {
-            return (IEnumerable)ControllerGetClips.Invoke(vfController, new object[] { null });
-        }
+        /** Every clip reachable from a VFController wrapper. */
+        internal static IEnumerable ClipsFrom(object vfController) =>
+            (IEnumerable)ControllerGetClips.Invoke(vfController, new object[] { null });
 
-        /** Every used controller of the build, as VFController/VFAvatarController wrappers. */
-        internal static IEnumerable<object> UsedControllers(object controllersService) {
-            return ((IEnumerable)GetAllUsedControllers.Invoke(controllersService, null)).Cast<object>();
-        }
+        /** Every used controller of the build, as VFController wrappers. */
+        internal static IEnumerable<object> UsedControllers(object controllersService) =>
+            ((IEnumerable)GetAllUsedControllers.Invoke(controllersService, null)).Cast<object>();
     }
 }

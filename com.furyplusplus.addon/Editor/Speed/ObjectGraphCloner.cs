@@ -5,39 +5,34 @@ using Object = UnityEngine.Object;
 
 namespace FuryPlusPlus {
     /**
-     * Serialized-reference graph utilities for the bake-cache snapshot: discover the transient
-     * dependency closure of an object graph (Walk), deep-copy it (CloneAll), and rewrite
-     * references from originals to copies (Remap). Object.Instantiate copies one object's
-     * serialized data but leaves its references shared — that is exactly why Walk discovers the
-     * closure transitively and Remap rewires every copy afterwards. Deliberately free of
-     * VRCFury/NDMF/module types so it is unit-testable with synthetic objects.
+     * Serialized-reference graph helpers for bake-cache snapshots: find the transient closure of an
+     * object graph (Walk), copy it (CloneAll), and point references at the copies (Remap).
+     * Object.Instantiate copies an object but shares its references, hence the separate passes.
+     * Free of VRCFury/NDMF types so tests can drive it with synthetic objects.
      */
     internal static class ObjectGraphCloner {
         internal enum RefKind {
-            /** Keep the reference as-is: persisted asset, scene object inside the prefab, etc. */
+            /** Keep the reference: a persisted asset, an object inside the prefab. */
             AsIs,
-            /** Transient: joins the closure, gets cloned, and is traversed transitively. */
+            /** Transient: joins the closure, is cloned and traversed. */
             Clone,
-            /** Disqualifying (e.g. external scene object): surfaced so the caller can refuse. */
+            /** Disqualifying, such as an external scene object. */
             Reject
         }
 
         internal sealed class WalkResult {
-            /** Clone-classified objects in stable discovery order. */
+            /** In stable discovery order. */
             internal readonly List<Object> ToClone = new List<Object>();
             internal readonly List<Object> Rejected = new List<Object>();
             internal bool HasRejections => Rejected.Count > 0;
         }
 
         /**
-         * BFS over serialized object references starting from roots. Each referenced object is
-         * classified once; traversal continues only THROUGH Clone-classified objects (AsIs
-         * objects are opaque leaves), so persisted assets never drag their own dependency
-         * trees in. Cycle-safe. The roots themselves are traversed, never classified.
-         *
-         * `inspect` (optional) skips property iteration entirely for objects that cannot hold
-         * relevant references (still classified, just opaque) — SerializedObject visits every
-         * mesh vertex byte and animation keyframe as an individual property otherwise.
+         * Breadth-first over serialized references from the roots, which are traversed but never
+         * classified. Each reference is classified once and only Clone objects are traversed
+         * further, so persisted assets never pull in their own dependencies. When `inspect`
+         * returns false the object's properties are not read (SerializedObject would visit every
+         * vertex and keyframe), but it is still classified.
          */
         internal static WalkResult Walk(IEnumerable<Object> roots, Func<Object, RefKind> classify,
             Func<Object, bool> inspect = null) {
@@ -50,16 +45,19 @@ namespace FuryPlusPlus {
             while (queue.Count > 0) {
                 var current = queue.Dequeue();
                 if (inspect != null && !inspect(current)) continue;
-                foreach (var reference in CollectObjectReferences(current)) {
-                    if (!seen.Add(reference)) continue;
-                    switch (classify(reference)) {
-                        case RefKind.Clone:
-                            result.ToClone.Add(reference);
-                            queue.Enqueue(reference);
-                            break;
-                        case RefKind.Reject:
-                            result.Rejected.Add(reference);
-                            break;
+                using (var serialized = new SerializedObject(current)) {
+                    foreach (var property in ObjectReferences(serialized)) {
+                        var reference = property.objectReferenceValue;
+                        if (reference == null || !seen.Add(reference)) continue;
+                        switch (classify(reference)) {
+                            case RefKind.Clone:
+                                result.ToClone.Add(reference);
+                                queue.Enqueue(reference);
+                                break;
+                            case RefKind.Reject:
+                                result.Rejected.Add(reference);
+                                break;
+                        }
                     }
                 }
             }
@@ -67,9 +65,8 @@ namespace FuryPlusPlus {
         }
 
         /**
-         * Object.Instantiate every entry, preserving names (no "(Clone)" suffixes — snapshot
-         * asset names must be stable across captures). Callers should not pass GameObjects:
-         * instantiating one clones its whole hierarchy, which is never what the closure means.
+         * Object.Instantiate each entry, keeping its name (no "(Clone)": snapshot asset names must
+         * be stable). Never pass GameObjects: that would clone a whole hierarchy.
          */
         internal static Dictionary<Object, Object> CloneAll(IReadOnlyList<Object> toClone) {
             var map = new Dictionary<Object, Object>();
@@ -82,26 +79,20 @@ namespace FuryPlusPlus {
         }
 
         /**
-         * Rewrite every serialized object reference on every target through the map. Targets
-         * must include the copies themselves — their references still point at the originals
-         * until this runs. m_Script is never rewritten.
+         * Rewrite every serialized reference on the targets through the map. Include the copies
+         * themselves: they still point at the originals until this runs. m_Script is left alone.
          */
         internal static void Remap(IEnumerable<Object> targets, IReadOnlyDictionary<Object, Object> map,
             Func<Object, bool> inspect = null) {
             foreach (var target in targets) {
-                if (target == null) continue;
-                if (inspect != null && !inspect(target)) continue;
+                if (target == null || (inspect != null && !inspect(target))) continue;
                 using (var serialized = new SerializedObject(target)) {
-                    var iterator = serialized.GetIterator();
                     var dirty = false;
-                    var enterChildren = true;
-                    while (iterator.Next(enterChildren)) {
-                        enterChildren = EnterChildren(iterator);
-                        if (iterator.propertyType != SerializedPropertyType.ObjectReference) continue;
-                        if (iterator.propertyPath == "m_Script") continue;
-                        var value = iterator.objectReferenceValue;
+                    foreach (var property in ObjectReferences(serialized)) {
+                        if (property.propertyPath == "m_Script") continue;
+                        var value = property.objectReferenceValue;
                         if (value != null && map.TryGetValue(value, out var replacement)) {
-                            iterator.objectReferenceValue = replacement;
+                            property.objectReferenceValue = replacement;
                             dirty = true;
                         }
                     }
@@ -110,24 +101,17 @@ namespace FuryPlusPlus {
             }
         }
 
-        private static List<Object> CollectObjectReferences(Object obj) {
-            var references = new List<Object>();
-            if (obj == null) return references;
-            using (var serialized = new SerializedObject(obj)) {
-                var iterator = serialized.GetIterator();
-                var enterChildren = true;
-                while (iterator.Next(enterChildren)) {
-                    enterChildren = EnterChildren(iterator);
-                    if (iterator.propertyType != SerializedPropertyType.ObjectReference) continue;
-                    var value = iterator.objectReferenceValue;
-                    if (value != null) references.Add(value);
-                }
+        /** Every object-reference property, as the one shared iterator (do not hold on to it). */
+        private static IEnumerable<SerializedProperty> ObjectReferences(SerializedObject serialized) {
+            var iterator = serialized.GetIterator();
+            var enterChildren = true;
+            while (iterator.Next(enterChildren)) {
+                enterChildren = EnterChildren(iterator);
+                if (iterator.propertyType == SerializedPropertyType.ObjectReference) yield return iterator;
             }
-            return references;
         }
 
-        /** Primitive/string arrays cannot contain object references; visiting every element
-         *  as an individual SerializedProperty is where graph passes burn their time. */
+        /** Visiting every element of a primitive or string array is where graph passes burn their time. */
         private static readonly HashSet<string> PrimitiveArrayElements = new HashSet<string> {
             "bool", "byte", "sbyte", "char", "short", "ushort", "int", "uint",
             "long", "ulong", "float", "double", "string",

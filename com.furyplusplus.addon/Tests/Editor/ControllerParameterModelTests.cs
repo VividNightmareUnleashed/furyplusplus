@@ -9,10 +9,8 @@ using VRC.SDK3.Avatars.ScriptableObjects;
 
 namespace FuryPlusPlus.Tests.Editor {
     /**
-     * VRCFury 1.1437.0 moved animator parameters into its own VFAParam model, renamed
-     * ControllerManager to VFAvatarController, replaced the always-true bool with
-     * `One > 0`, and moved expression parameters behind ExpressionParamsService.
-     * These run against the installed VRCFury and are ignored when it is absent or older.
+     * The VFAParam / VFAvatarController / `One > 0` / ExpressionParamsService model of the
+     * installed VRCFury; ignored when it is absent or older than 1.1437.0.
      */
     public class ControllerParameterModelTests {
         private const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static |

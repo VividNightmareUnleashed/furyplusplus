@@ -1,4 +1,4 @@
-# Builds FuryPlusPlus-<version>.unitypackage from com.furyplusplus.addon.
+# Builds dist/FuryPlusPlus-<version>.unitypackage from com.furyplusplus.addon.
 # 1. Writes stable .meta files beside the sources (GUID = MD5 of the relative path, so
 #    re-exports and manual installs share GUIDs).
 # 2. Stages <guid>/{asset,asset.meta,pathname} entries and gzip-tars them.
@@ -17,7 +17,9 @@ if (-not $staging.StartsWith($tempRoot, [System.StringComparison]::OrdinalIgnore
 $pkgRoot = 'Packages/com.furyplusplus.addon'
 
 $version = (Get-Content (Join-Path $src 'package.json') -Raw | ConvertFrom-Json).version
-$out = Join-Path $repo "FuryPlusPlus-$version.unitypackage"
+$dist = Join-Path $repo 'dist'
+New-Item -ItemType Directory -Force $dist | Out-Null
+$out = Join-Path $dist "FuryPlusPlus-$version.unitypackage"
 
 function Get-Guid([string]$relPath) {
     $md5 = [System.Security.Cryptography.MD5]::Create()
@@ -87,4 +89,3 @@ if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
 
 Write-Host "Built: $out"
 Write-Host ("Entries: {0} folders, {1} files" -f $folders.Count, $files.Count)
-tar -tzf $out | Sort-Object | ForEach-Object { Write-Host "  $_" }

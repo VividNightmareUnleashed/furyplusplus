@@ -52,41 +52,24 @@ namespace FuryPlusPlus {
                 finalizer: new HarmonyMethod(typeof(ProfilePatches), nameof(ActionFinalizer))
             );
 
-            // The per-method patches put permanent Harmony trampolines on VRCFury's hottest
-            // internals, so only install them while detailed profiling is wanted. Turning
-            // the toggle on later installs them on the spot; turning it off stops the timing
-            // per run and sheds the trampolines on the next domain reload.
+            // Per-method trampolines on VRCFury's hottest internals stay until the next script
+            // reload, so they are only installed while detailed profiling is on.
             if (Settings.DetailedProfiling) EnsureDetailedTargetsInstalled();
-        }
-
-        /**
-         * Modules append their own hot internals from Install() so their timings show up
-         * under detailed profiling without editing the base table.
-         */
-        internal static void AddDetailedTargets(string typeName, params string[] methodNames) {
-            ExtraDetailedTargets.Add((typeName, methodNames));
-            if (detailedTargetsInstalled) InstallDetailedTargets(new[] { (typeName, methodNames) });
         }
 
         internal static void EnsureDetailedTargetsInstalled() {
             if (detailedTargetsInstalled || harmonyInstance == null) return;
             detailedTargetsInstalled = true;
-            InstallDetailedTargets(BaseDetailedTargets.Concat(ExtraDetailedTargets));
-        }
-
-        private static void InstallDetailedTargets(IEnumerable<(string TypeName, string[] MethodNames)> targets) {
             PatchUtils.PatchAllBestEffort(
                 harmonyInstance,
-                targets,
+                DetailedTargets,
                 new HarmonyMethod(typeof(ProfilePatches), nameof(MethodPrefix)),
                 new HarmonyMethod(typeof(ProfilePatches), nameof(MethodFinalizer)),
                 "Could not profile");
         }
 
-        private static readonly List<(string TypeName, string[] MethodNames)> ExtraDetailedTargets =
-            new List<(string, string[])>();
-
-        private static readonly (string TypeName, string[] MethodNames)[] BaseDetailedTargets = {
+        /** Targets missing from the installed VRCFury are skipped. */
+        private static readonly (string TypeName, string[] MethodNames)[] DetailedTargets = {
             ("VF.Service.ArmatureLinkService", new[] {
                 "Apply", "ApplyOne", "RewriteSkins", "GetUsageReasons", "GetRootName", "GetLinks"
             }),
@@ -115,8 +98,6 @@ namespace FuryPlusPlus {
             ("VF.Builder.MeshBaker", new[] { "BakeMesh" }),
             ("VF.Inspector.VRCFuryHapticPlugEditor", new[] { "GetRenderers" }),
             ("VF.Builder.Haptics.TpsConfigurer", new[] { "HasDpsOrTpsMaterial" }),
-            // VRCFury 1.1443.0+: SPS upgrading split into SpsPlugUpgrader/SpsSocketUpgrader,
-            // TpsConfigurer's probe moved to TpsUtils. Missing targets are skipped.
             ("VF.Builder.Haptics.SpsPlugUpgrader", new[] { "Discover" }),
             ("VF.Builder.Haptics.TpsUtils", new[] { "HasDpsOrTpsMaterial" }),
             ("VF.Builder.Haptics.PlugRendererFinder", new[] { "GetAutoRenderer", "GetRenderers" }),
@@ -166,11 +147,8 @@ namespace FuryPlusPlus {
         }
 
         /**
-         * Every phase that ran, down to 1 ms, capped so the persisted payload stays small.
-         * The floor must stay near zero: any higher and a phase FuryPlusPlus speeds up
-         * below the floor drops out of the record entirely, which the breakdown then
-         * mislabels as "removed". Deciding what is big enough to *show* is the settings
-         * window's job, not the recorder's.
+         * Every phase down to 1 ms, capped at 128. Keep the floor near zero: a phase Fury++
+         * speeds up below it would vanish from the record and read as "skipped".
          */
         private static List<(string Name, double Ms)> MeaningfulPhases() {
             const double floor = 1.0;
@@ -209,8 +187,7 @@ namespace FuryPlusPlus {
 
         private static readonly Dictionary<MethodBase, string> MethodKeys =
             new Dictionary<MethodBase, string>();
-        // The detailed targets include VRCFury's hottest internals, so composed
-        // "action > method" keys are cached per pair instead of concatenated per call.
+        // Composed "action > method" keys are cached because the detailed targets are hot.
         private static readonly Dictionary<(string, MethodBase), string> ComposedKeys =
             new Dictionary<(string, MethodBase), string>();
 
@@ -245,8 +222,6 @@ namespace FuryPlusPlus {
             }
 
             var frame = methodFrames.Pop();
-            // Reference-compare the original method instead of recomputing the composed
-            // key; the action context cannot change within one profiled call.
             if (!ReferenceEquals(frame.Method, __originalMethod)) {
                 methodFrames.Clear();
                 return __exception;
@@ -339,7 +314,7 @@ namespace FuryPlusPlus {
         }
     }
 
-    /** The one intentional public surface — external scripts read the last bake report here. */
+    /** Public API: scripts read the last bake report here. */
     public static class FuryPlusPlusProfilerApi {
         public static string LastReport { get; private set; }
 
@@ -348,7 +323,7 @@ namespace FuryPlusPlus {
             SessionState.SetString("FuryPlusPlus.LastProfile", LastReport);
         }
 
-        /** Prints the most recent report (falling back to the session copy) to the console. */
+        /** Prints the last report, or the copy saved in this Editor session. */
         public static void LogLastReport() {
             var report = LastReport;
             if (string.IsNullOrEmpty(report)) {

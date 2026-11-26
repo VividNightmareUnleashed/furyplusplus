@@ -5,12 +5,11 @@ using UnityEngine;
 
 namespace FuryPlusPlus {
     /**
-     * Replaces Armature Link's per-bone skin mutation with one chronological replay per
-     * skin. Records the transforms at each call and commits before VRCFury reads skin
-     * state to name linked roots or prune unused bones.
+     * Replaces Armature Link's per-bone skin mutation with one chronological replay per skin.
+     * Rewrites are recorded per call and committed before VRCFury reads skin state to name
+     * linked roots or prune unused bones.
      */
     internal sealed class ArmatureSkinIndexModule : Module<ArmatureSkinIndexModule> {
-
         internal override string Id => "armatureSkinIndex";
         internal override string DisplayName => "Batched armature skin rewrite";
         internal override ModuleKind Kind => ModuleKind.Speed;
@@ -18,28 +17,23 @@ namespace FuryPlusPlus {
         internal override string Description =>
             "Commits Armature Link's bone and bindpose rewrites once per skin instead of once per bone.";
 
-        internal override void Install(Harmony harmony, VrcfuryCompat compat) {
-            ArmatureCompat.EnsureResolved();
-            ArmatureSkinIndexPatch.Install(harmony, compat);
-        }
-    }
-
-    internal static class ArmatureSkinIndexPatch {
         private sealed class Rewrite {
             internal Transform From;
             internal Transform To;
             internal Matrix4x4 BindposeDelta;
+            /** The original RewriteSkins arguments, for handing the rewrite back to VRCFury. */
+            internal object[] Args;
         }
 
         private sealed class Context {
+            internal object Service;
             internal GameObject Avatar;
             internal readonly List<Rewrite> Rewrites = new List<Rewrite>();
         }
 
         [ThreadStatic] private static Context active;
 
-        internal static void Install(Harmony harmony, VrcfuryCompat compatibility) {
-            // Both root naming and pruning must see the latest bone references.
+        internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             ArmatureCompat.DemandArmatureLink();
             ReflectionUtils.Demand(ArmatureCompat.RewriteSkins, "ArmatureLinkService.RewriteSkins(...)");
             ReflectionUtils.Demand(ArmatureCompat.GetRootName, "ArmatureLinkService.GetRootName(...)");
@@ -47,109 +41,95 @@ namespace FuryPlusPlus {
             ReflectionUtils.Demand(ArmatureCompat.GetMutableMesh, "RendererExtensions.GetMutableMesh(...)");
             ReflectionUtils.Demand(ArmatureCompat.Dirty, "DirtyUtils.Dirty(Object)");
 
-            harmony.Patch(
-                ArmatureCompat.ArmatureLinkApply,
-                prefix: new HarmonyMethod(typeof(ArmatureSkinIndexPatch), nameof(Begin)),
-                finalizer: new HarmonyMethod(typeof(ArmatureSkinIndexPatch), nameof(End))
-            );
-            harmony.Patch(
-                ArmatureCompat.RewriteSkins,
-                prefix: new HarmonyMethod(typeof(ArmatureSkinIndexPatch), nameof(RecordRewrite))
-            );
-            harmony.Patch(
-                ArmatureCompat.GetRootName,
-                prefix: new HarmonyMethod(typeof(ArmatureSkinIndexPatch), nameof(Flush))
-            );
-            harmony.Patch(
-                ArmatureCompat.GetUsageReasons,
-                prefix: new HarmonyMethod(typeof(ArmatureSkinIndexPatch), nameof(Flush))
-            );
+            harmony.Patch(ArmatureCompat.ArmatureLinkApply, prefix: Hook(nameof(Begin)), finalizer: Hook(nameof(End)));
+            harmony.Patch(ArmatureCompat.RewriteSkins, prefix: Hook(nameof(RecordRewrite)));
+            // Root naming and pruning must both see the latest bone references.
+            harmony.Patch(ArmatureCompat.GetRootName, prefix: Hook(nameof(Flush)));
+            harmony.Patch(ArmatureCompat.GetUsageReasons, prefix: Hook(nameof(Flush)));
         }
 
         private static void Begin(object __instance) {
-            active = null;
-            if (ArmatureSkinIndexModule.Instance?.Enabled != true) return;
-
-            try {
-                var avatar = ArmatureCompat.GetAvatar(__instance, ArmatureCompat.ArmatureLinkAvatarField);
-                if (avatar == null) return;
-                active = new Context { Avatar = avatar };
-            } catch (Exception e) {
-                Log.Warn("Batched skin rewrite fell back to VRCFury: " + e.Message);
-            }
+            active = ArmatureCompat.BeginPhase(Instance, __instance, ArmatureCompat.ArmatureLinkAvatarField,
+                "Batched skin rewrite", avatar => new Context { Service = __instance, Avatar = avatar });
         }
 
         private static Exception End(Exception __exception) {
             try {
-                // Bones recorded after the last GetRootName still have to land.
-                Flush();
+                Flush(); // Rewrites recorded after the last GetRootName still have to land.
             } catch (Exception e) {
-                Log.Warn("Batched skin rewrite fell back to VRCFury: " + e.Message);
+                // Only VRCFury's own RewriteSkins can throw here, and it would have thrown in a stock bake too.
+                return __exception ?? e;
             } finally {
                 active = null;
             }
             return __exception;
         }
 
-        private static bool RecordRewrite(object __0, object __1) {
+        private static bool RecordRewrite(object __0, object __1, object __2) {
             var context = active;
             if (context == null) return true;
 
-            var from = ArmatureCompat.GetGameObject(__0)?.transform;
-            var to = ArmatureCompat.GetGameObject(__1)?.transform;
+            var from = VfGameObjectCompat.Unwrap(__0)?.transform;
+            var to = VfGameObjectCompat.Unwrap(__1)?.transform;
             if (from == null || to == null) return true;
 
             context.Rewrites.Add(new Rewrite {
                 From = from,
                 To = to,
-                // Capture this now. Later Armature Links can align a parent and change
-                // from.localToWorldMatrix before the batch is committed.
-                BindposeDelta = to.worldToLocalMatrix * from.localToWorldMatrix
+                // Captured now: a later link can align a parent and move `from` before the commit.
+                BindposeDelta = to.worldToLocalMatrix * from.localToWorldMatrix,
+                Args = new[] { __0, __1, __2 },
             });
             return false;
         }
 
         /**
-         * Commits what has been recorded so far and keeps batching for the rest of Apply.
-         * Clearing the list is required for correctness, not just tidiness: BindposeDelta is
-         * applied multiplicatively, so replaying an already-committed rewrite would compound it.
+         * Commits the recorded rewrites. Clearing them is required for correctness: BindposeDelta
+         * is applied multiplicatively, so replaying a committed rewrite would compound it.
+         * If committing fails, the rewrites go back to VRCFury's own RewriteSkins and batching
+         * stops for this run. Skins committed before the failure no longer hold the `from` bones,
+         * so VRCFury leaves them alone.
          */
         private static void Flush() {
             var context = active;
-            if (context == null) return;
+            if (context == null || context.Avatar == null || context.Rewrites.Count == 0) return;
 
-            if (context.Avatar == null || context.Rewrites.Count == 0) return;
-
-            foreach (var skin in context.Avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true)) {
-                if (skin == null) continue;
-                RewriteSkin(skin, context.Rewrites);
+            try {
+                foreach (var skin in context.Avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true)) {
+                    RewriteSkin(skin, context.Rewrites);
+                }
+                context.Rewrites.Clear();
+            } catch (Exception e) {
+                active = null;
+                Log.Warn("Batched skin rewrite fell back to VRCFury: " + e.Message);
+                var target = ArmatureCompat.RewriteSkins.IsStatic ? null : context.Service;
+                foreach (var rewrite in context.Rewrites) {
+                    ReflectionUtils.InvokeUnwrapped(ArmatureCompat.RewriteSkins, target, rewrite.Args);
+                }
+                context.Rewrites.Clear();
             }
-            context.Rewrites.Clear();
         }
 
-        private static void RewriteSkin(SkinnedMeshRenderer skin, IReadOnlyList<Rewrite> rewrites) {
+        private static void RewriteSkin(SkinnedMeshRenderer skin, List<Rewrite> rewrites) {
             var bones = skin.bones;
             if (bones == null || bones.Length == 0) return;
 
             var slotsByBone = new Dictionary<Transform, List<int>>();
             for (var i = 0; i < bones.Length; i++) {
-                var bone = bones[i];
-                if (bone != null) slotsByBone.GetOrAddList(bone).Add(i);
+                if (bones[i] != null) slotsByBone.GetOrAddList(bones[i]).Add(i);
             }
 
             Mesh mesh = null;
             Matrix4x4[] bindposes = null;
             var changed = false;
-
             foreach (var rewrite in rewrites) {
                 if (rewrite.From == null || rewrite.To == null) continue;
-                if (!slotsByBone.TryGetValue(rewrite.From, out var slots) || slots.Count == 0) continue;
+                if (!slotsByBone.TryGetValue(rewrite.From, out var slots)) continue;
 
                 if (!changed) {
                     mesh = ReflectionUtils.InvokeUnwrapped(ArmatureCompat.GetMutableMesh, null,
                         ReflectionUtils.PadOptionalArgs(ArmatureCompat.GetMutableMesh, new object[] {
-                            skin,
-                            "Needed to change bone bind-poses for Armature Link to re-use bones on base armature"
+                            skin, "Needed to change bone bind-poses for Armature Link to re-use bones on base armature"
                         })) as Mesh;
                     bindposes = mesh?.bindposes;
                     changed = true;
@@ -161,21 +141,16 @@ namespace FuryPlusPlus {
                     }
                     bones[slot] = rewrite.To;
                 }
-
                 slotsByBone.Remove(rewrite.From);
                 slotsByBone.GetOrAddList(rewrite.To).AddRange(slots);
             }
-
             if (!changed) return;
 
-            if (mesh != null && bindposes != null) {
-                // Enumerable.Zip in VRCFury truncates to the shorter of bones and bindposes
-                // on the first rewrite. Preserve that unusual edge case exactly.
-                var count = Math.Min(bones.Length, bindposes.Length);
-                if (bindposes.Length != count) Array.Resize(ref bindposes, count);
+            if (bindposes != null) {
+                // VRCFury's Enumerable.Zip truncates bindposes to the bone count; preserve that.
+                Array.Resize(ref bindposes, Math.Min(bones.Length, bindposes.Length));
                 mesh.bindposes = bindposes;
             }
-
             skin.bones = bones;
             ReflectionUtils.InvokeUnwrapped(ArmatureCompat.Dirty, null, new object[] { skin });
         }

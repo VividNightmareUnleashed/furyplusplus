@@ -6,12 +6,9 @@ using VRC.SDK3.Avatars.ScriptableObjects;
 
 namespace FuryPlusPlus {
     /**
-     * Read-only, per-avatar improvement projections for the welcome/settings window,
-     * computed by the passes' OWN eligibility classifiers (StripUnusedParamsPass.Classify,
-     * NarrowIntParamsPass.Classify) against the UNBAKED scene avatar — the projection
-     * cannot drift from what the passes actually do. Numbers are still estimates: the
-     * baked result differs once VRCFury adds its own parameters and layers. Each
-     * estimator is exception-isolated; a failure reports -1.
+     * Per-avatar projections for the settings window, computed with the passes' own classifiers
+     * against the UNBAKED avatar (estimates: VRCFury adds parameters and layers at bake).
+     * Each estimator is exception-isolated and reports -1 on failure.
      */
     internal static class Estimators {
         internal struct Result {
@@ -32,36 +29,30 @@ namespace FuryPlusPlus {
             ParamUsageIndex index = null;
             try {
                 index = ParamUsageIndex.Build(descriptor);
-            } catch {
-                // estimators below that need it will report -1
-            }
+            } catch { }
 
             try {
                 var paramsAsset = descriptor.expressionParameters;
                 if (paramsAsset != null && paramsAsset.parameters != null) {
                     result.SyncedBits = paramsAsset.CalcTotalCost();
                     if (index != null) {
-                        // The passes' own doctrines, with the user's current settings —
-                        // the strip runs first, so narrowing only sees the remainder.
-                        var keepDynamics = Settings.IsOptionEnabled(
-                            StripUnusedParamsModule.Instance, StripUnusedParamsModule.KeepDynamicsParams);
+                        var keepDynamics = StripUnusedParamsModule.Instance
+                            .IsOn(StripUnusedParamsModule.KeepDynamicsParams);
                         var keepGlobs = StripUnusedParamsModule.CurrentKeepGlobs();
-
                         var strippable = paramsAsset.parameters
-                            .Where(parameter => StripUnusedParamsPass.Classify(
-                                parameter, index, keepDynamics, keepGlobs)
-                                == StripUnusedParamsPass.KeepReason.None)
+                            .Where(parameter => StripUnusedParamsPass.Classify(parameter, index, keepDynamics, keepGlobs)
+                                                == StripUnusedParamsPass.KeepReason.None)
                             .ToList();
                         result.StrippableParams = strippable.Count;
-                        result.StrippableBits = strippable
-                            .Sum(parameter => ParameterEncoding.BitCost(parameter));
+                        result.StrippableBits = strippable.Sum(parameter => ParameterEncoding.BitCost(parameter));
 
-                        var strippedNames = new HashSet<string>(strippable.Select(p => p.name));
+                        // The strip runs first, so narrowing only sees the remainder.
+                        var strippedNames = new HashSet<string>(strippable.Select(parameter => parameter.name));
                         result.NarrowableInts = paramsAsset.parameters.Count(parameter =>
                             parameter != null
                             && !strippedNames.Contains(parameter.name)
                             && NarrowIntParamsPass.Classify(parameter, index, keepGlobs)
-                                == NarrowIntParamsPass.Verdict.Eligible);
+                               == NarrowIntParamsPass.Verdict.Eligible);
                     }
                 }
             } catch { }

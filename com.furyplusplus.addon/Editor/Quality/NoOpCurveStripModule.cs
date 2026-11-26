@@ -2,30 +2,22 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using HarmonyLib;
-using UnityEditor;
+using UnityEditor.Animations;
 using UnityEngine;
 
 namespace FuryPlusPlus {
     /**
-     * Strips animation curves that can never change anything: constant float curves whose
-     * value equals the avatar's rest value for that binding, when EVERY writer of that
-     * binding (across all used controllers) is such a no-op. Under layer-override semantics
-     * removing all default-writing curves leaves the property at its default via WD/the
-     * defaults layer — indistinguishable at runtime, but the curves stop being evaluated
-     * and emptied clips/layers get swept by VRCFury's own CleanupEmptyLayers right after.
-     *
-     * Runs mid-build (before FeatureOrder.CleanupEmptyLayers) through VRCFury's clip
-     * ext-db — post-save clip mutation is unsafe (original-clip aliasing). Conservative on
-     * purpose: float curves only; a curve counts as constant only when every key has the
-     * same value and zero tangents; unknown rest values block stripping.
+     * Strips float curves that only ever write the avatar's rest value, when EVERY writer of
+     * that binding across all used controllers is such a constant. With all of them gone the
+     * property falls back to that same value (WD / the defaults layer), and VRCFury's
+     * CleanupEmptyLayers sweeps emptied clips and layers right after. Runs before that phase,
+     * on the in-memory clips; unknown rest values block stripping.
      */
     internal sealed class NoOpCurveStripModule : Module<NoOpCurveStripModule> {
         internal override string Id => "noOpCurveStrip";
         internal override string DisplayName => "Strip no-op animation curves";
         internal override ModuleKind Kind => ModuleKind.Quality;
-        internal override CompatTier RequiredTier => CompatTier.ExactVersion;
         internal override string SettingsGroup => "Animation clips";
         internal override string Description =>
             "Removes curves that only ever write a property's resting value — fewer " +
@@ -36,141 +28,98 @@ namespace FuryPlusPlus {
             BuildPhaseHooks.RegisterBefore("CleanupEmptyLayers", Id, _ => NoOpCurveStripPass.Run());
         }
 
-        internal override string ReportStats() {
-            return NoOpCurveStripPass.LastStats;
-        }
+        internal override string ReportStats() => NoOpCurveStripPass.LastStats;
+        internal override void ResetStats() { NoOpCurveStripPass.LastStats = null; NoOpCurveStripPass.LastStrippedCurves = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
-            return NoOpCurveStripPass.LastStrippedCurves > 0
+        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
+            NoOpCurveStripPass.LastStrippedCurves > 0
                 ? ($"{N(NoOpCurveStripPass.LastStrippedCurves)} curves stripped last bake",
                     NoOpCurveStripPass.LastStats)
                 : ((string, string)?)null;
-        }
     }
 
     internal static class NoOpCurveStripPass {
         internal static string LastStats;
         internal static int LastStrippedCurves;
 
-        private static MethodInfo getDefaultClip;
-
         internal static void Resolve() {
             ClipCurveCompat.DemandCore();
             ReflectionUtils.Demand(ClipCurveCompat.ClipSetCurves, "VFClip.SetCurves(curves)");
             ReflectionUtils.Demand(ClipCurveCompat.BindingTryGetCurrentFloat,
                 "VFBinding.TryGetCurrentFloat(root, out value)");
-
             ToggleTreeCompat.EnsureResolved();
             ReflectionUtils.Demand(ToggleTreeCompat.LayerBlendingMode, "VFLayer.blendingMode");
             ReflectionUtils.Demand(ToggleTreeCompat.LayerType, "VFLayer");
             ReflectionUtils.Demand(ClipCurveCompat.ControllerGetLayers, "VFController.GetLayers()");
             ReflectionUtils.Demand(ClipCurveCompat.BindingNormalize, "VFBinding.Normalize(bool)");
-            getDefaultClip = ReflectionUtils.Demand(
-                ToggleTreeCompat.GetDefaultClip, "FixWriteDefaultsService.GetDefaultClip()");
+            ReflectionUtils.Demand(ToggleTreeCompat.GetDefaultClip, "FixWriteDefaultsService.GetDefaultClip()");
         }
 
         internal static void Run() {
-            var avatarRoot = BuildPhaseHooks.CurrentAvatarRoot;
+            var vfAvatarRoot = ClipCurveCompat.WrapGameObject(BuildPhaseHooks.CurrentAvatarRoot);
             var controllersService = BuildPhaseHooks.GetService("VF.Service.ControllersService");
             var fixWd = BuildPhaseHooks.GetService("VF.Service.FixWriteDefaultsService");
-            if (avatarRoot == null || controllersService == null || fixWd == null) {
-                return; // no injector context this run — do nothing
-            }
-            var vfAvatarRoot = ClipCurveCompat.WrapGameObject(avatarRoot);
-            if (vfAvatarRoot == null) return;
-            var defaultClip = getDefaultClip.Invoke(fixWd, null);
+            if (vfAvatarRoot == null || controllersService == null || fixWd == null) return;
+            var defaultClip = ToggleTreeCompat.GetDefaultClip.Invoke(fixWd, null);
 
-            // Collect every clip of every used controller once. Clips are in-memory VFClip
-            // objects, so identity is reference identity.
+            // In-memory VFClips: identity is reference identity.
             var clips = new HashSet<object>();
             var additiveClips = new HashSet<object>();
-            foreach (var manager in ClipCurveCompat.UsedControllers(controllersService)) {
-                foreach (var clip in ClipCurveCompat.ClipsFrom(manager)) {
+            foreach (var controller in ClipCurveCompat.UsedControllers(controllersService)) {
+                foreach (var clip in ClipCurveCompat.ClipsFrom(controller)) {
                     if (clip != null) clips.Add(clip);
                 }
-                additiveClips.UnionWith(AdditiveClipsFrom(manager));
+                additiveClips.UnionWith(AdditiveClipsFrom(controller));
             }
 
-            // Pass 1: classify every (binding, curve). A binding is strippable only if EVERY
-            // writer of it, in any clip, is a constant float curve equal to the rest value.
-            // Bindings are boxed VFBinding structs — value-equal across clips by construction.
-            var blockedBindings = new HashSet<object>();
+            // A binding strips only when every writer, in any clip, is a rest-value constant.
+            // Boxed VFBindings are value-equal across clips.
+            var blocked = new HashSet<object>();
             var candidates = new List<(object Clip, object Binding, float Value)>();
-            var restCache = new Dictionary<object, (bool Known, float Value)>();
-
-            (bool Known, float Value) RestOf(object binding) {
-                if (restCache.TryGetValue(binding, out var cached)) return cached;
-                var known = ClipCurveCompat.TryGetRestValue(binding, vfAvatarRoot, out var value);
-                var result = (known, value);
-                restCache[binding] = result;
-                return result;
+            var restCache = new Dictionary<object, float?>();
+            float? RestOf(object binding) {
+                if (!restCache.TryGetValue(binding, out var rest)) {
+                    rest = ClipCurveCompat.TryGetRestValue(binding, vfAvatarRoot, out var known) ? known : (float?)null;
+                    restCache[binding] = rest;
+                }
+                return rest;
             }
-
             foreach (var clip in clips) {
-                var curves = ClipCurveCompat.AllCurvesOf(clip);
-                foreach (var entry in curves) {
+                // An additive rest-value curve still adds a delta; AAPs and muscles have no rest value.
+                var additive = additiveClips.Contains(clip);
+                foreach (var entry in ClipCurveCompat.AllCurvesOf(clip)) {
                     var binding = ClipCurveCompat.TupleBinding(entry);
-                    var curve = ClipCurveCompat.TupleCurve(entry);
-                    var normalized = ClipCurveCompat.Normalize(binding, true);
-
-                    // An additive rest-value curve can still contribute a nonzero delta.
-                    if (additiveClips.Contains(clip)) {
-                        blockedBindings.Add(normalized);
-                        continue;
+                    if (!additive && !ClipCurveCompat.IsAnimatorBinding(binding)
+                        && IsRestConstant(binding, ClipCurveCompat.TupleCurve(entry), RestOf, out var value)) {
+                        candidates.Add((clip, binding, value));
+                    } else {
+                        blocked.Add(ClipCurveCompat.Normalize(binding, true));
                     }
-
-                    // AAPs and humanoid muscles are animator-stream values, not scene
-                    // properties — they have no resting value to fall back to. Never touch.
-                    if (ClipCurveCompat.IsAnimatorBinding(binding)) {
-                        blockedBindings.Add(normalized);
-                        continue;
-                    }
-                    if (curve == null || !ClipCurveCompat.IsFloat(curve)) {
-                        blockedBindings.Add(normalized);
-                        continue;
-                    }
-                    var floatCurve = ClipCurveCompat.FloatCurveOf(curve);
-                    if (floatCurve == null || !IsConstant(floatCurve, out var value)) {
-                        blockedBindings.Add(normalized);
-                        continue;
-                    }
-                    var rest = RestOf(binding);
-                    if (!rest.Known
-                        || !ValuesMatch(ClipCurveCompat.PropertyNameOf(binding), value, rest.Value)) {
-                        blockedBindings.Add(normalized);
-                        continue;
-                    }
-                    candidates.Add((clip, binding, value));
                 }
             }
 
-            // Pass 2: strip surviving candidates per clip (never proxies or the defaults clip).
-            // VFClip.SetCurves flags the clip as changed-from-source, so a clip that keeps all
-            // its curves is never touched and stays eligible to alias its original user asset.
-            var byClip = candidates
-                .Where(candidate => !blockedBindings.Contains(ClipCurveCompat.Normalize(candidate.Binding, true)))
-                .Where(candidate => !ReferenceEquals(candidate.Clip, defaultClip))
-                .GroupBy(candidate => candidate.Clip);
-
+            // Never proxies or the defaults clip. SetCurves marks a clip changed-from-source, so a
+            // clip that keeps all its curves stays untouched and can still alias its user asset.
             var strippedCurves = 0;
             var touchedClips = 0;
             var examples = new List<string>();
+            var byClip = candidates
+                .Where(candidate => !blocked.Contains(ClipCurveCompat.Normalize(candidate.Binding, true))
+                                    && !ReferenceEquals(candidate.Clip, defaultClip))
+                .GroupBy(candidate => candidate.Clip);
             foreach (var group in byClip) {
-                var clip = group.Key;
-                if (ClipCurveCompat.IsProxyClip(clip)) continue;
+                if (ClipCurveCompat.IsProxyClip(group.Key)) continue;
                 var removals = group.ToList();
-                if (removals.Count == 0) continue;
-
                 var batch = ClipCurveCompat.NewCurveBatch();
                 foreach (var removal in removals) {
-                    // A null curve is how VFClip.SetCurves spells "remove this binding".
+                    // A null curve is SetCurves' "remove this binding".
                     ClipCurveCompat.AddToBatch(batch, removal.Binding, null);
                     if (examples.Count < 8) {
                         examples.Add($"{ClipCurveCompat.DebugPathOf(removal.Binding)}/" +
                                      $"{ClipCurveCompat.PropertyNameOf(removal.Binding)}={removal.Value}");
                     }
                 }
-                ClipCurveCompat.SetCurves(clip, batch);
+                ClipCurveCompat.SetCurves(group.Key, batch);
                 strippedCurves += removals.Count;
                 touchedClips++;
             }
@@ -185,9 +134,8 @@ namespace FuryPlusPlus {
 
         internal static IEnumerable<object> AdditiveClipsFrom(object controller) {
             foreach (var layer in (IEnumerable)ClipCurveCompat.ControllerGetLayers.Invoke(controller, null)) {
-                if ((UnityEditor.Animations.AnimatorLayerBlendingMode)
-                    ToggleTreeCompat.LayerBlendingMode.GetValue(layer)
-                    != UnityEditor.Animations.AnimatorLayerBlendingMode.Additive) continue;
+                if ((AnimatorLayerBlendingMode)ToggleTreeCompat.LayerBlendingMode.GetValue(layer)
+                    != AnimatorLayerBlendingMode.Additive) continue;
                 var selection = Array.CreateInstance(ToggleTreeCompat.LayerType, 1);
                 selection.SetValue(layer, 0);
                 foreach (var clip in (IEnumerable)ClipCurveCompat.ControllerGetClips.Invoke(
@@ -195,7 +143,21 @@ namespace FuryPlusPlus {
             }
         }
 
-        /** Shared constant-curve check used by off-side elimination. */
+        /**
+         * True when the curve is a constant float curve (see IsConstant) equal to the binding's
+         * rest value; `restOf` returns null for an unknown rest value. Shared with off-side elimination.
+         */
+        internal static bool IsRestConstant(object binding, object curve, Func<object, float?> restOf,
+            out float value) {
+            value = 0;
+            if (curve == null || !ClipCurveCompat.IsFloat(curve)) return false;
+            var floatCurve = ClipCurveCompat.FloatCurveOf(curve);
+            if (floatCurve == null || !IsConstant(floatCurve, out value)) return false;
+            var rest = restOf(binding);
+            return rest != null && ValuesMatch(ClipCurveCompat.PropertyNameOf(binding), value, rest.Value);
+        }
+
+        /** Every key has the same value and, with several keys, zero tangents (no overshoot). */
         internal static bool IsConstant(AnimationCurve curve, out float value) {
             value = 0;
             var keys = curve.keys;
@@ -205,7 +167,6 @@ namespace FuryPlusPlus {
                 if (!key.value.Equals(value)) return false;
             }
             if (keys.Length > 1) {
-                // Equal endpoints with nonzero tangents can still overshoot between keys.
                 foreach (var key in keys) {
                     if (key.inTangent != 0 || key.outTangent != 0) return false;
                 }
@@ -215,8 +176,7 @@ namespace FuryPlusPlus {
 
         internal static bool ValuesMatch(string propertyName, float curveValue, float restValue) {
             if (curveValue.Equals(restValue)) return true;
-            // Blendshape weights round-trip through floats; VRCFury itself compares them
-            // approximately (BlendshapeOptimizerBuilder does the same).
+            // Blendshape weights round-trip through floats; VRCFury compares them approximately too.
             return propertyName != null
                    && propertyName.StartsWith("blendShape.")
                    && Mathf.Approximately(curveValue, restValue);

@@ -6,46 +6,32 @@ using UnityEngine;
 
 namespace FuryPlusPlus {
     /**
-     * Framework-owned anchor on VRCBuildPipelineCallbacks.OnPreprocessAvatar — the single
-     * entry every play-mode bake initiator funnels through (SDK pipeline, NDMF apply-on-
-     * play, VRCFury's PlayModeTrigger, Av3Emu). The whole NDMF+VRCFury preprocessor chain
-     * runs inside this one call, so prefix/finalizer bracket exactly what a full-chain
-     * cache can skip.
-     *
-     * One pre-chain fingerprint is computed per outermost eligible call and dispatched to
-     * registered participants (dry-run telemetry, snapshot capture/replay) in registration
-     * order, so the participants stay independent modules: any subset can be enabled and
-     * none owns another's control flow. A participant returning true from OnChainStart
-     * REPLAYS the avatar — the anchor then skips the entire chain and suppresses every
-     * success callback (a ~0.1s replay must never masquerade as a bake).
-     *
-     * Common eligibility is decided here once: play mode only, never uploads, never a
-     * VRCFury-processed or NDMF-marked avatar, one fingerprint per avatar per play session
-     * (mirrors NDMF HookDedup / VRCFury RunPreprocessorsOnlyOncePatch). VRCFury patches
-     * the same method with a short-circuiting prefix; Priority.First runs ours before it.
+     * Shared anchor on VRCBuildPipelineCallbacks.OnPreprocessAvatar, the one call that runs the
+     * whole NDMF+VRCFury preprocessor chain. The outermost eligible call fingerprints the avatar
+     * once and hands that to the registered participants in registration order. A participant
+     * returning true from OnChainStart has replayed the avatar: the chain is skipped and no
+     * success callback fires. Priority.First runs before VRCFury's own prefix on the method.
      */
     internal static class BakeChainAnchor {
         internal sealed class ChainContext {
             internal GameObject Avatar;
             internal BakeFingerprint.Result Fingerprint;
-            /** Sanitized "scene__avatar" — the snapshot key; telemetry appends ".chain". */
+            /** Snapshot key; telemetry appends ".chain". */
             internal string Key;
-            internal long FingerprintMs;
-            /** Filled just before OnChainSuccess fires. */
+            /** Set just before OnChainSuccess. */
             internal double ChainSeconds;
         }
 
         internal abstract class Participant {
-            /** Latched once per chain at the prefix (EditorPrefs at phase boundaries only). */
+            /** Read once per chain, in the prefix. */
             internal abstract bool Enabled { get; }
 
-            /** Return true to replay: the anchor skips the whole preprocessor chain. */
+            /** Return true after replaying the avatar: the chain is skipped. */
             internal virtual bool OnChainStart(ChainContext context) => false;
 
-            /** Chain completed (no exception, every callback true, no replay). */
+            /** The chain threw nothing and returned true. */
             internal virtual void OnChainSuccess(ChainContext context) { }
 
-            /** Play-mode transitions, for per-session log/UI state. */
             internal virtual void OnPlayModeChanged(PlayModeStateChange state) { }
         }
 
@@ -56,47 +42,35 @@ namespace FuryPlusPlus {
         }
 
         private static readonly List<Participant> Participants = new List<Participant>();
+        /** Avatars already fingerprinted this play session, mirroring NDMF's and VRCFury's dedup. */
+        private static readonly HashSet<int> ChainSeen = new HashSet<int>();
         private static bool installed;
         private static int chainDepth;
-        private static readonly HashSet<int> ChainSeen = new HashSet<int>();
-        // Non-null only inside an outermost eligible call; one object instead of parallel
-        // per-call statics so a missed reset can never leak state into the next bake.
+        /** Non-null only inside an outermost eligible call. */
         private static ChainState state;
 
-        /** Idempotent; every consuming module calls this from Install() (fail-closed). */
+        /** Idempotent; every consuming module calls it from Install (fail-closed). */
         internal static void EnsureInstalled(Harmony harmony) {
             if (installed) return;
-
             AvatarPipelineCompat.DemandVrcfuryTestMarker();
             UploadCompat.DemandCore();
-            NdmfCompat.EnsureResolved(); // fail-soft: absence is fine, resolution is not risky
-            PreprocessChainCompat.EnsureResolved();
-            var onPreprocess = ReflectionUtils.Demand(
-                PreprocessChainCompat.OnPreprocessAvatar,
+            NdmfCompat.EnsureResolved();
+            var onPreprocess = ReflectionUtils.Demand(PreprocessChainCompat.OnPreprocessAvatar,
                 "VRCBuildPipelineCallbacks.OnPreprocessAvatar(GameObject)");
-
             harmony.Patch(onPreprocess,
-                prefix: new HarmonyMethod(typeof(BakeChainAnchor), nameof(ChainPrefix)) {
-                    priority = Priority.First
-                },
-                finalizer: new HarmonyMethod(typeof(BakeChainAnchor), nameof(ChainFinalizer)) {
-                    priority = Priority.First
-                });
-
+                prefix: new HarmonyMethod(typeof(BakeChainAnchor), nameof(ChainPrefix)) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(BakeChainAnchor), nameof(ChainFinalizer)) { priority = Priority.First });
             EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
             installed = true;
         }
 
-        /** Bootstrap clears patches per domain load; participants re-register in install order. */
+        /** Call after EnsureInstalled. Registration order is dispatch order. */
         internal static void Register(Participant participant) {
-            if (!installed) {
-                throw new InvalidOperationException("BakeChainAnchor is not installed");
-            }
             if (!Participants.Contains(participant)) Participants.Add(participant);
         }
 
-        /** Bootstrap removed every patch (mid-session re-init); require a fresh install. */
+        /** Bootstrap removed every patch; the next EnsureInstalled patches again. */
         internal static void NotifyUnpatched() {
             installed = false;
             Participants.Clear();
@@ -121,62 +95,38 @@ namespace FuryPlusPlus {
         }
 
         private static bool ChainPrefix(GameObject __0, ref bool __result) {
-            // Only the outermost call is "the chain"; nothing in the chain is known to
-            // recurse into OnPreprocessAvatar, but the guard costs nothing.
             if (chainDepth++ != 0) return true;
             state = null;
-
-            List<Participant> active = null;
-            foreach (var participant in Participants) {
-                if (!participant.Enabled) continue;
-                (active = active ?? new List<Participant>()).Add(participant);
-            }
-            if (active == null) return true;
-            if (!Application.isPlaying) return true;
+            var active = Participants.FindAll(participant => participant.Enabled);
+            if (active.Count == 0 || !Application.isPlaying) return true;
 
             try {
                 // Never touch a maybe-upload: a resolution failure assumes uploading.
                 if (UploadCompat.IsActuallyUploading(assumeOnFailure: true)) return true;
-
-                var avatarObject = __0;
-                if (avatarObject == null) return true;
-                // Post-processed rerun (VRCFury tags processed play-mode avatars).
-                if (AvatarPipelineCompat.VrcfuryRanOn(avatarObject)) return true;
-                // A replayed avatar carries NDMF's completed tag; unlike the static sets
-                // below it survives everything short of a domain reload, and a normally
-                // baked avatar with the tag is deduped by VRCFury exactly as stock.
-                if (NdmfCompat.IsMarkedProcessed(avatarObject)) return true;
-                // NDMF (HookDedup) and VRCFury (RunPreprocessorsOnlyOncePatch) both dedup
-                // repeat chain invocations per play session; mirror that so a suppressed
-                // second call can never overwrite the pre-chain fingerprint.
-                if (!ChainSeen.Add(avatarObject.GetInstanceID())) return true;
-
-                var hashTimer = System.Diagnostics.Stopwatch.StartNew();
-                var fingerprint = BakeFingerprint.Compute(avatarObject, "chain-");
-                hashTimer.Stop();
-
-                var context = new ChainContext {
-                    Avatar = avatarObject,
-                    Fingerprint = fingerprint,
-                    Key = BakeFingerprint.SanitizeKey(avatarObject.scene.name + "__"
-                        + BakeFingerprint.NormalizeAvatarName(avatarObject.name)),
-                    FingerprintMs = hashTimer.ElapsedMilliseconds,
-                };
-
-                foreach (var participant in active) {
-                    bool replayed;
-                    try {
-                        replayed = participant.OnChainStart(context);
-                    } catch (Exception e) {
-                        Log.Warn("Bake cache chain participant skipped: " + e.Message);
-                        continue;
-                    }
-                    if (!replayed) continue;
-                    // Replayed: skip the whole chain; no record, no capture.
-                    __result = true;
-                    return false;
+                var avatar = __0;
+                // Skip avatars VRCFury already processed, replayed avatars (their NDMF tag lasts
+                // until a domain reload) and repeat calls, which must not overwrite the fingerprint.
+                if (avatar == null || AvatarPipelineCompat.VrcfuryRanOn(avatar)
+                    || NdmfCompat.IsMarkedProcessed(avatar)
+                    || !ChainSeen.Add(avatar.GetInstanceID())) {
+                    return true;
                 }
 
+                var context = new ChainContext {
+                    Avatar = avatar,
+                    Fingerprint = BakeFingerprint.Compute(avatar, "chain-"),
+                    Key = BakeFingerprint.AvatarKey(avatar),
+                };
+                foreach (var participant in active) {
+                    try {
+                        if (participant.OnChainStart(context)) {
+                            __result = true;
+                            return false;
+                        }
+                    } catch (Exception e) {
+                        Log.Warn("Bake cache chain participant skipped: " + e.Message);
+                    }
+                }
                 state = new ChainState {
                     Context = context,
                     Active = active,
@@ -185,7 +135,6 @@ namespace FuryPlusPlus {
                 return true;
             } catch (Exception e) {
                 Log.Warn("Bake cache chain anchor skipped: " + e.Message);
-                state = null;
                 return true;
             }
         }
@@ -195,13 +144,9 @@ namespace FuryPlusPlus {
             if (chainDepth != 0) return __exception;
             var finished = state;
             state = null;
-            if (finished == null) return __exception;
+            // Only a successful chain is a cache candidate, for telemetry and snapshot alike.
+            if (finished == null || __exception != null || !__result) return __exception;
 
-            // Only successful chains (no exception AND every callback returned true) are
-            // cache candidates — for the telemetry record and the snapshot alike.
-            if (__exception != null || !__result) return __exception;
-
-            finished.Timer.Stop();
             finished.Context.ChainSeconds = finished.Timer.Elapsed.TotalSeconds;
             foreach (var participant in finished.Active) {
                 try {
@@ -210,19 +155,7 @@ namespace FuryPlusPlus {
                     Log.Warn("Bake cache chain participant failed at chain end: " + e.Message);
                 }
             }
-
-            // Parity diagnostic: dump the processed hierarchy after a REAL bake so it can
-            // be diffed against the post-replay dump (see BakeCacheReplayPatch).
-            if (EditorPrefs.GetBool(Settings.KeyPrefix + "bakeCache.parityDump", false)) {
-                try {
-                    System.IO.Directory.CreateDirectory(BakeFingerprint.DirPath);
-                    System.IO.File.WriteAllText(
-                        System.IO.Path.Combine(BakeFingerprint.DirPath, "parity-fresh.txt"),
-                        BakeFingerprint.DumpHierarchy(finished.Context.Avatar));
-                } catch {
-                    // diagnostics only
-                }
-            }
+            BakeFingerprint.DumpParity(finished.Context.Avatar, "parity-fresh.txt");
             return __exception;
         }
     }

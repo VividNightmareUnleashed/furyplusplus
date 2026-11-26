@@ -3,6 +3,7 @@
 /vrcfury/
 
 # Built packages are published as releases, not committed.
+/dist/
 *.unitypackage
 *.zip
 

@@ -59,7 +59,7 @@ namespace FuryPlusPlus.Tests.Editor {
         [TestCase(true, true, true)]
         public void PhaseHooksRespectMasterAndModuleSwitches(bool master, bool enabled, bool expected) {
             var module = ModuleRegistry.Find("noOpCurveStrip");
-            if (!ModuleRegistry.IsActive(module)) Assert.Ignore("Requires an approved VRCFury pair.");
+            if (!ModuleRegistry.IsActive(module)) Assert.Ignore("Module not installed for this VRCFury.");
             var oldMaster = Settings.MasterEnabled;
             var had = EditorPrefs.HasKey(module.PrefKey);
             var previous = EditorPrefs.GetBool(module.PrefKey);
@@ -82,7 +82,7 @@ namespace FuryPlusPlus.Tests.Editor {
         [TestCase(true, true)]
         public void EndOfBuildHooksFlushOnlyWhenVrcfuryRanActions(bool actionRan, bool expected) {
             var module = ModuleRegistry.Find("noOpCurveStrip");
-            if (!ModuleRegistry.IsActive(module)) Assert.Ignore("Requires an approved VRCFury pair.");
+            if (!ModuleRegistry.IsActive(module)) Assert.Ignore("Module not installed for this VRCFury.");
             var oldMaster = Settings.MasterEnabled;
             var had = EditorPrefs.HasKey(module.PrefKey);
             var previous = EditorPrefs.GetBool(module.PrefKey);

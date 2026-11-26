@@ -4,43 +4,32 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using HarmonyLib;
-using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
 using VRC.SDK3.Avatars.Components;
 using VRC.SDK3.Avatars.ScriptableObjects;
 using VRC.SDKBase;
+using DriverEntry = VRC.SDKBase.VRC_AvatarParameterDriver.Parameter;
 
 namespace FuryPlusPlus {
     /**
-     * Packs two user-listed float parameters into one 8-bit int sync lane at 4-bit
-     * precision each (16 steps across the -1..1 range — noticeable on radials, which is
-     * why this is strictly opt-in per param via the precision list; default empty).
+     * Packs two listed float params into one 8-bit int sync lane at 4-bit precision each.
      *
-     * Send side: an always-on direct-blendtree layer quantizes both floats through
-     * plateau step-trees that SUM into one AAP (hi*16 + lo); the batch's send state
-     * driver-copies that AAP into the int slot instead of the stock full-precision copy.
+     * Send: an always-on direct blendtree quantizes both floats through plateau step trees
+     * that sum into one AAP (hi*16 + lo); the batch's send driver copies that AAP into the
+     * int slot instead of the stock full-precision value.
+     * Receive: a 256-child decode tree in a layer BEFORE the compressor layer splits the slot
+     * into two decoded AAPs; a one-frame interstitial state after the batch's receive state
+     * copies them onto the originals (the extra frame lets the decode tree see the new slot).
      *
-     * Receive side: a 256-child 1D decode tree (evaluated in a layer BEFORE the
-     * compressor layer) turns the slot value back into two decoded AAPs; a one-frame
-     * interstitial state after the batch's receive state driver-copies them onto the
-     * original params — the extra frame guarantees the decode tree has evaluated the
-     * newly-arrived slot value before the copy fires.
+     * Deliberate exception to fail-open: once GetBatches has reserved a shared lane, failed
+     * surgery would upload params that never sync, so it fails the build instead
+     * (validate-then-mutate makes that effectively unreachable).
      *
-     * Pairing is a pure function of the decision's compress order + the configured list,
-     * both of which VRCFury's own mobile alignment replays — so desktop and Quest uploads
-     * derive the same wire layout when FuryPlusPlus runs with the same list on both.
-     *
-     * Deliberate exception to the fail-open rule: once the batch geometry reserves a
-     * shared lane, a failed surgery would silently upload an avatar whose listed params
-     * never sync — so surgery failure FAILS THE BUILD instead (validate-then-mutate makes
-     * this effectively unreachable on the pinned VRCFury version).
-     *
-     * Known deltas (documented): packed params send live values instead of latched ones,
-     * and received values apply at their batch instead of at cycle end.
+     * Known deltas: packed params send live values instead of latched ones, and received
+     * values apply at their batch instead of at cycle end.
      */
     internal sealed class CompressorSub8Module : Module<CompressorSub8Module> {
-        /** Float params (wildcards) that opt in to 4-bit pair packing; empty = module inert. */
         internal static readonly ModuleListOption PrecisionList = new ModuleListOption(
             "precisionList", "Precision list (float params to 4-bit pack)",
             "Semicolon-separated wildcard patterns of float parameters to pack in pairs at " +
@@ -52,7 +41,6 @@ namespace FuryPlusPlus {
         internal override string Id => "compressorSub8";
         internal override string DisplayName => "Compressor: 4-bit float pairs (opt-in list)";
         internal override ModuleKind Kind => ModuleKind.Quality;
-        internal override CompatTier RequiredTier => CompatTier.ExactVersion;
         internal override string SettingsGroup => "Parameter compressor (sync bits)";
         internal override string Description =>
             "Packs pairs of listed float parameters into one int sync lane at 4-bit precision " +
@@ -64,10 +52,12 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             return CompressorScope.ReportedSub8Pairs > 0
-                ? ($"{CompressorScope.ReportedSub8Pairs} float pairs → 4 bits last bake",
-                    CompressorScope.Sub8Stats)
+                ? ($"{CompressorScope.ReportedSub8Pairs} float pairs → 4 bits last bake", CompressorScope.Sub8Stats)
                 : ((string, string)?)null;
         }
+
+        internal override string ReportStats() => CompressorScope.Sub8Stats;
+        internal override void ResetStats() => CompressorScope.ResetStats();
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             CompressorScope.EnsureInstalled(harmony);
@@ -78,20 +68,14 @@ namespace FuryPlusPlus {
             );
         }
 
+        // No try/catch: a surgery failure must fail the build (see the class comment).
         private static void BuildLayerPostfix(object __0, object __1) {
             if (!CompressorScope.RunActive || !CompressorScope.Sub8Active) return;
             Sub8Surgery.Run(__0, __1);
         }
-
-        internal override string ReportStats() {
-            return CompressorScope.Sub8Stats;
-        }
     }
 
     internal static class Sub8Surgery {
-        private static System.Reflection.MethodInfo factoryCreate;       // VrcfObjectFactory.Create(Type, Object)
-        // Closed over VRCAvatarParameterDriver — behaviour containers hand back VFBehaviour
-        // wrappers, so every driver has to come out through the typed accessor.
         private static System.Reflection.MethodInfo driverBehavioursAdd;
         private static System.Reflection.MethodInfo driverBehavioursGet;
 
@@ -99,10 +83,8 @@ namespace FuryPlusPlus {
             CompressorCompat.DemandCore();
             ReflectionUtils.Demand(CompressorCompat.LayerBuildLayer,
                 "ParameterCompressorLayerService.BuildLayer(decision, controller)");
-            ReflectionUtils.Demand(CompressorCompat.AvatarControllerType,
-                "VF.Utils.VFAvatarController");
-            ReflectionUtils.Demand(CompressorCompat.DecisionGetIndexBitCount,
-                "OptimizationDecision.GetIndexBitCount()");
+            ReflectionUtils.Demand(CompressorCompat.AvatarControllerType, "VF.Utils.VFAvatarController");
+            ReflectionUtils.Demand(CompressorCompat.DecisionGetIndexBitCount, "OptimizationDecision.GetIndexBitCount()");
             ReflectionUtils.Demand(CompressorCompat.CreateUniqueFloat,
                 "VFAvatarController.CreateUniqueFloat(string, FloatOrBool)");
 
@@ -137,23 +119,14 @@ namespace FuryPlusPlus {
             ReflectionUtils.Demand(ToggleTreeCompat.ChildMotion, "VFTreeChild.motion");
             ReflectionUtils.Demand(ToggleTreeCompat.ChildThreshold, "VFTreeChild.threshold");
             ReflectionUtils.Demand(ToggleTreeCompat.ChildDirectBlendParameter, "VFTreeChild.directBlendParameter");
-            driverBehavioursAdd = ToggleTreeCompat.CloseBehavioursAdd(
-                typeof(VRCAvatarParameterDriver));
-            driverBehavioursGet = ToggleTreeCompat.CloseBehavioursGet(
-                typeof(VRCAvatarParameterDriver));
-
-            // Everything we add must be factory-created: the SaveAssets pass that runs right
-            // after the compressor only attaches VrcfObjectFactory-created objects to the
-            // controller asset (and stops walking through anything else) — unattached
-            // sub-objects lose their cross-references when the asset reserializes.
-            factoryCreate = ReflectionUtils.Demand(
-                CompressorCompat.FactoryCreate, "VrcfObjectFactory.Create(Type, Object)");
+            driverBehavioursAdd = ToggleTreeCompat.CloseBehavioursAdd(typeof(VRCAvatarParameterDriver));
+            driverBehavioursGet = ToggleTreeCompat.CloseBehavioursGet(typeof(VRCAvatarParameterDriver));
             ReflectionUtils.Demand(CompressorCompat.ClipSetAap, "VFClip.SetAap(name, curve)");
             ReflectionUtils.Demand(CompressorCompat.FloatToCurve, "FloatOrObjectCurve.op_Implicit(float)");
         }
 
-        private static T Create<T>() where T : UnityEngine.Object {
-            return (T)factoryCreate.Invoke(null, new object[] { typeof(T), null });
+        private static Exception Fail(string message) {
+            return new Exception("FuryPlusPlus sub-8-bit packing: " + message);
         }
 
         private sealed class PairPlan {
@@ -161,14 +134,14 @@ namespace FuryPlusPlus {
             internal VRCExpressionParameters.Parameter Partner;
             internal int BatchNum;
             internal VRCAvatarParameterDriver SendDriver;
-            internal VRC_AvatarParameterDriver.Parameter SendEntry;
-            // Entries that encode rep into a scratch value just for SendEntry (VRCFury after
-            // 1.1470.0 sends batch-0 floats through a rounding scratch); empty otherwise.
-            internal List<VRC_AvatarParameterDriver.Parameter> SendPrelude;
+            internal DriverEntry SendEntry;
+            // Copies rep into a rounding scratch just for SendEntry (batch 0 on newer releases); else empty.
+            internal List<DriverEntry> SendPrelude;
+            internal object ReceiveState;
             internal VRCAvatarParameterDriver ReceiveDriver;
-            internal List<VRC_AvatarParameterDriver.Parameter> ReceiveChain;
+            internal List<DriverEntry> ReceiveChain;
             internal VRCAvatarParameterDriver UnlatchDriver;   // null when rep is in the last batch
-            internal List<VRC_AvatarParameterDriver.Parameter> UnlatchChain;
+            internal List<DriverEntry> UnlatchChain;
             internal string SlotParamName;
             internal string PackedAap;
             internal string HiOutAap;
@@ -176,71 +149,54 @@ namespace FuryPlusPlus {
         }
 
         internal static void Run(object decision, object controller) {
-            var compress = (IList<VRCExpressionParameters.Parameter>)
-                CompressorCompat.DecisionCompress.GetValue(decision);
-            var pairs = CompressorScope.ComputeSub8Pairs(compress);
+            var pairs = CompressorScope.ComputeSub8Pairs(
+                (IList<VRCExpressionParameters.Parameter>)CompressorCompat.DecisionCompress.GetValue(decision));
             if (pairs.Count == 0) return;
             if (CompressorCompat.UsesLegacyLayer(decision)) return;
 
-            // ---- gather everything first; throw (failing the build) before any mutation ----
-
-            var batchesObj = CompressorCompat.DecisionGetBatches.Invoke(decision, null);
+            // Gather everything first; throw (failing the build) before any mutation.
+            var batches = CompressorCompat.DecisionGetBatches.Invoke(decision, null);
             var numberBatches = (List<List<VRCExpressionParameters.Parameter>>)
-                CompressorCompat.BatchesItem1.GetValue(batchesObj);
+                CompressorCompat.BatchesItem1.GetValue(batches);
             var boolBatches = (List<List<VRCExpressionParameters.Parameter>>)
-                CompressorCompat.BatchesItem2.GetValue(batchesObj);
+                CompressorCompat.BatchesItem2.GetValue(batches);
             var batchCount = Math.Max(numberBatches.Count, boolBatches.Count);
             var indexBitCount = (int)CompressorCompat.DecisionGetIndexBitCount.Invoke(decision, null);
 
-            var compressorLayer = FindCompressorLayer(controller);
-            var compressorMachine = ToggleTreeCompat.LayerStateMachine.GetValue(compressorLayer);
-            if (compressorMachine == null) {
-                throw new Exception("FuryPlusPlus sub-8-bit packing: Parameter Compressor layer has no states.");
-            }
+            var (compressorLayer, compressorMachine) = FindCompressorLayer(controller);
 
             var plans = new List<PairPlan>();
             foreach (var (rep, partner) in pairs) {
-                var located = false;
-                for (var batchNum = 0; batchNum < numberBatches.Count && !located; batchNum++) {
-                    var slotNum = numberBatches[batchNum].IndexOf(rep);
-                    if (slotNum < 0) continue;
-                    located = true;
-                    plans.Add(BuildPlan(
-                        compressorMachine, rep, partner, batchNum, slotNum, batchCount, indexBitCount));
+                var batchNum = numberBatches.FindIndex(batch => batch.Contains(rep));
+                if (batchNum < 0) {
+                    throw Fail($"'{rep.name}' not found in any compressor batch. " +
+                               "Remove it from the precision list or disable the module.");
                 }
-                if (!located) {
-                    throw new Exception(
-                        $"FuryPlusPlus sub-8-bit packing: '{rep.name}' not found in any compressor batch. " +
-                        "Remove it from the precision list or disable the module.");
-                }
+                plans.Add(BuildPlan(compressorMachine, rep, partner, batchNum,
+                    numberBatches[batchNum].IndexOf(rep), batchCount, indexBitCount));
             }
 
-            // ---- mutate: params, driver entries, interstitial states, encode/decode layers ----
             foreach (var plan in plans) {
-                var packedDefault = QuantizeIndex(plan.Rep.defaultValue) * 16
-                                    + QuantizeIndex(plan.Partner.defaultValue);
-                plan.PackedAap = MakeAap(controller, $"FPP/Sub8/{plan.Rep.name}+{plan.Partner.name}", packedDefault);
+                plan.PackedAap = MakeAap(controller, $"FPP/Sub8/{plan.Rep.name}+{plan.Partner.name}",
+                    QuantizeIndex(plan.Rep.defaultValue) * 16 + QuantizeIndex(plan.Partner.defaultValue));
                 plan.HiOutAap = MakeAap(controller, $"FPP/Sub8/{plan.Rep.name}/decoded",
                     DecodeValue(QuantizeIndex(plan.Rep.defaultValue)));
                 plan.LoOutAap = MakeAap(controller, $"FPP/Sub8/{plan.Partner.name}/decoded",
                     DecodeValue(QuantizeIndex(plan.Partner.defaultValue)));
 
-                // Send: same slot, packed AAP instead of the stock full-precision mapping.
+                // Send the packed AAP into the same slot; the interstitial state replaces the stock receive.
                 plan.SendEntry.source = plan.PackedAap;
                 plan.SendEntry.convertRange = false;
                 RemoveEntries(plan.SendDriver, plan.SendPrelude);
-
-                // Receive: drop the stock copy; the interstitial state applies decoded values.
                 RemoveEntries(plan.ReceiveDriver, plan.ReceiveChain);
-                if (plan.UnlatchDriver != null) {
-                    RemoveEntries(plan.UnlatchDriver, plan.UnlatchChain);
-                }
+                if (plan.UnlatchDriver != null) RemoveEntries(plan.UnlatchDriver, plan.UnlatchChain);
             }
 
-            // VFAvatarController.One(): a float that defaults to 1 and is never driven. It is
-            // both the direct-tree weight and, as `One > 0`, VRCFury's own Always() condition.
-            var oneParam = GetOneParamName(controller);
-            InsertDecodeStates(compressorLayer, compressorMachine, plans, oneParam);
+            // VFAvatarController.One(): a never-driven float defaulting to 1. It is both the
+            // direct-tree weight and, as `One > 0`, VRCFury's Always() condition.
+            var oneParam = ToggleTreeCompat.ParamName(
+                ReflectionUtils.InvokeUnwrapped(ToggleTreeCompat.ControllerOne, controller, null));
+            InsertDecodeStates(compressorLayer, plans, oneParam);
 
             DeclareTreeInputs(controller, plans.SelectMany(plan => new[] {
                 (plan.Rep.name, plan.Rep.defaultValue),
@@ -252,13 +208,10 @@ namespace FuryPlusPlus {
         }
 
         /**
-         * The encode trees read the packed floats and the decode tree reads the int sync slot,
-         * all inside the compressor's controller. A blend tree parameter that controller does
-         * not declare reads 0 in game, and stock declares none of them there: the originals
-         * live in FX, and the slot is only an expression parameter that drivers copy. Declared
-         * as floats, because blend trees need float parameters and VRChat converts the synced
-         * int. A parameter the controller already declares keeps its default; an int or bool
-         * declaration becomes a float, as VRCFury's own type repair would make it.
+         * Declares the encode/decode tree inputs (originals and the int slot) as floats on the
+         * compressor's controller: an undeclared blend tree parameter reads 0 in game, and stock
+         * declares none of them there. An existing declaration keeps its default; an int or bool
+         * one becomes a float, as VRCFury's own type repair would make it.
          */
         internal static void DeclareTreeInputs(object controller, IEnumerable<(string Name, float Default)> inputs) {
             foreach (var (name, def) in inputs) {
@@ -267,31 +220,22 @@ namespace FuryPlusPlus {
             }
         }
 
-        private static PairPlan BuildPlan(
-            object machine,
-            VRCExpressionParameters.Parameter rep,
-            VRCExpressionParameters.Parameter partner,
-            int batchNum,
-            int slotNum,
-            int batchCount,
-            int indexBitCount
-        ) {
+        private static PairPlan BuildPlan(object machine, VRCExpressionParameters.Parameter rep,
+            VRCExpressionParameters.Parameter partner, int batchNum, int slotNum, int batchCount, int indexBitCount) {
             var titleId = TitleId(batchNum, indexBitCount);
             var sendState = FindState(machine, titleId, receive: false);
             var receiveState = FindState(machine, titleId, receive: true);
             var where = $"'{rep.name}' (batch {batchNum}, slot {slotNum})";
-
-            var sendDriver = SingleDriver(sendState);
-            var receiveDriver = SingleDriver(receiveState);
-            var plan = LocateEntries(sendDriver, receiveDriver, rep.name, slotNum,
-                batchNum == 0, batchNum == batchCount - 1, where);
+            var lastBatch = batchNum == batchCount - 1;
+            var plan = LocateEntries(SingleDriver(sendState), SingleDriver(receiveState),
+                rep.name, slotNum, batchNum == 0, lastBatch, where);
             plan.Rep = rep;
             plan.Partner = partner;
             plan.BatchNum = batchNum;
-            if (plan.UnlatchChain != null) {
-                // The receive wrote into a latch param; the last batch's receive state
-                // decodes latch -> original. That must go too, or it would overwrite our
-                // decoded value with the (never-written) latch default at cycle end.
+            plan.ReceiveState = receiveState;
+            if (!lastBatch) {
+                // The receive wrote a latch that the last batch's receive state copies onto the
+                // original; that copy must go too, or it would overwrite the decoded value.
                 var unlatchState = FindState(machine, TitleId(batchCount - 1, indexBitCount), receive: true);
                 plan.UnlatchDriver = SingleDriver(unlatchState);
                 plan.UnlatchChain = CopyChain(plan.UnlatchDriver, plan.ReceiveChain[0].name, rep.name,
@@ -301,66 +245,45 @@ namespace FuryPlusPlus {
         }
 
         /**
-         * Finds the stock driver entries for one compressed float, by name rather than by
-         * position: VRCFury after 1.1470.0 writes one to three entries per parameter
-         * depending on its network encoding. UnlatchChain comes back as an empty marker list
-         * when the value goes through a latch; the caller resolves it on the final state.
+         * Finds the stock driver entries for one compressed float by name, not position: newer
+         * releases write one to three entries per parameter depending on its network encoding.
          */
-        private static PairPlan LocateEntries(
-            VRCAvatarParameterDriver sendDriver,
-            VRCAvatarParameterDriver receiveDriver,
-            string repName,
-            int slotNum,
-            bool firstBatch,
-            bool lastBatch,
-            string where
-        ) {
+        private static PairPlan LocateEntries(VRCAvatarParameterDriver sendDriver, VRCAvatarParameterDriver receiveDriver,
+            string repName, int slotNum, bool firstBatch, bool lastBatch, string where) {
             var sendEntry = SingleCopy(sendDriver, entry => IsNumberSlot(entry.name, slotNum),
                 $"send copy into the slot for {where}");
             var slotName = sendEntry.name;
-            var sendPrelude = new List<VRC_AvatarParameterDriver.Parameter>();
+            var sendPrelude = new List<DriverEntry>();
             if (sendEntry.source != repName) {
-                // Batch 0 of newer releases: rep -> rounding scratch -> slot. Later batches
-                // send a latch that the first send state filled; that latch stays as it is.
+                // Batch 0 of newer releases: rep -> rounding scratch -> slot. Later batches send
+                // a latch the first send state filled; that latch stays.
                 var index = sendDriver.parameters.IndexOf(sendEntry);
                 var previous = index > 0 ? sendDriver.parameters[index - 1] : null;
                 if (previous != null && previous.type == VRC_AvatarParameterDriver.ChangeType.Copy
                     && previous.source == repName && previous.name == sendEntry.source) {
                     sendPrelude.Add(previous);
                 } else if (firstBatch) {
-                    throw new Exception($"FuryPlusPlus sub-8-bit packing: send copy for {where} " +
-                                        "does not match the expected layout.");
+                    throw Fail($"send copy for {where} does not match the expected layout.");
                 }
             }
 
-            var plan = new PairPlan {
+            return new PairPlan {
                 SendDriver = sendDriver,
                 SendEntry = sendEntry,
                 SendPrelude = sendPrelude,
                 ReceiveDriver = receiveDriver,
-                SlotParamName = slotName
+                SlotParamName = slotName,
+                ReceiveChain = lastBatch
+                    ? CopyChain(receiveDriver, slotName, repName, $"final-batch receive of {where}")
+                    : new List<DriverEntry> {
+                        SingleCopy(receiveDriver, entry => entry.source == slotName, $"receive copy for {where}")
+                    }
             };
-            if (lastBatch) {
-                plan.ReceiveChain = CopyChain(receiveDriver, slotName, repName,
-                    $"final-batch receive of {where}");
-            } else {
-                var receiveEntry = SingleCopy(receiveDriver, entry => entry.source == slotName,
-                    $"receive copy for {where}");
-                plan.ReceiveChain = new List<VRC_AvatarParameterDriver.Parameter> { receiveEntry };
-                plan.UnlatchChain = new List<VRC_AvatarParameterDriver.Parameter>();
-            }
-            return plan;
         }
 
         /** Test entry point for the entry lookup on a single batch that both sends and unlatches. */
-        internal static (VRC_AvatarParameterDriver.Parameter Send,
-            List<VRC_AvatarParameterDriver.Parameter> SendPrelude,
-            List<VRC_AvatarParameterDriver.Parameter> Receive) LocateForTest(
-            VRCAvatarParameterDriver sendDriver,
-            VRCAvatarParameterDriver receiveDriver,
-            string repName,
-            int slotNum
-        ) {
+        internal static (DriverEntry Send, List<DriverEntry> SendPrelude, List<DriverEntry> Receive) LocateForTest(
+            VRCAvatarParameterDriver sendDriver, VRCAvatarParameterDriver receiveDriver, string repName, int slotNum) {
             var plan = LocateEntries(sendDriver, receiveDriver, repName, slotNum, true, true, repName);
             return (plan.SendEntry, plan.SendPrelude, plan.ReceiveChain);
         }
@@ -370,63 +293,50 @@ namespace FuryPlusPlus {
             return name != null && Regex.IsMatch(name, $"(^|_)SyncDataNum{slotNum}$");
         }
 
-        private static VRC_AvatarParameterDriver.Parameter SingleCopy(
-            VRCAvatarParameterDriver driver,
-            Func<VRC_AvatarParameterDriver.Parameter, bool> match,
-            string what
-        ) {
+        private static DriverEntry SingleCopy(VRCAvatarParameterDriver driver, Func<DriverEntry, bool> match,
+            string what) {
             var found = driver.parameters
                 .Where(entry => entry.type == VRC_AvatarParameterDriver.ChangeType.Copy && match(entry))
                 .ToList();
-            if (found.Count != 1) {
-                throw new Exception($"FuryPlusPlus sub-8-bit packing: expected one {what}, found {found.Count}.");
-            }
+            if (found.Count != 1) throw Fail($"expected one {what}, found {found.Count}.");
             return found[0];
         }
 
         /**
-         * The consecutive copy entries that carry one value from `source` to `destination`:
-         * a single copy, or VRCFury's decode, re-encode and decode chain through shared
-         * scratch values when the local declaration differs from the desktop wire format.
+         * The consecutive copies that carry one value from `source` to `destination`: a single
+         * copy, or VRCFury's decode/re-encode/decode chain through shared scratch values when
+         * the local declaration differs from the desktop wire format.
          */
-        internal static List<VRC_AvatarParameterDriver.Parameter> CopyChain(
-            VRCAvatarParameterDriver driver,
-            string source,
-            string destination,
-            string what
-        ) {
-            var first = SingleCopy(driver, entry => entry.source == source, what);
+        internal static List<DriverEntry> CopyChain(VRCAvatarParameterDriver driver, string source, string destination,
+            string what) {
             var entries = driver.parameters;
-            var chain = new List<VRC_AvatarParameterDriver.Parameter> { first };
-            var index = entries.IndexOf(first);
+            var chain = new List<DriverEntry> { SingleCopy(driver, entry => entry.source == source, what) };
+            var index = entries.IndexOf(chain[0]);
             while (chain[chain.Count - 1].name != destination) {
                 index++;
                 var next = index < entries.Count ? entries[index] : null;
                 if (next == null || chain.Count >= 3
                     || next.type != VRC_AvatarParameterDriver.ChangeType.Copy
                     || next.source != chain[chain.Count - 1].name) {
-                    throw new Exception($"FuryPlusPlus sub-8-bit packing: {what} does not end in " +
-                                        $"'{destination}' as expected.");
+                    throw Fail($"{what} does not end in '{destination}' as expected.");
                 }
                 chain.Add(next);
             }
             return chain;
         }
 
-        // ---- compressor layer surgery helpers ----
+        // ---- compressor layer surgery ----
 
-        /** The compressor's own VFLayer, found by name the same way the raw scan did. */
-        private static object FindCompressorLayer(object fx) {
-            object found = null;
-            foreach (var layer in (IEnumerable)ToggleTreeCompat.GetLayers.Invoke(fx, null)) {
+        /** The compressor's VFLayer and its state machine; the last match wins. */
+        private static (object Layer, object Machine) FindCompressorLayer(object controller) {
+            (object, object) found = (null, null);
+            foreach (var layer in (IEnumerable)ToggleTreeCompat.GetLayers.Invoke(controller, null)) {
                 var name = (string)ToggleTreeCompat.LayerName.GetValue(layer);
                 if (name == null || !name.EndsWith("Parameter Compressor")) continue;
-                if (ToggleTreeCompat.LayerStateMachine.GetValue(layer) == null) continue;
-                found = layer; // last match wins, as before
+                var machine = ToggleTreeCompat.LayerStateMachine.GetValue(layer);
+                if (machine != null) found = (layer, machine);
             }
-            if (found == null) {
-                throw new Exception("FuryPlusPlus sub-8-bit packing: Parameter Compressor layer not found.");
-            }
+            if (found.Item1 == null) throw Fail("Parameter Compressor layer not found.");
             return found;
         }
 
@@ -436,113 +346,72 @@ namespace FuryPlusPlus {
                 .Select(i => (syncId & (1 << (indexBitCount - 1 - i))) > 0 ? "1" : "0"));
         }
 
-        private static string StateName(object state) {
-            return (string)ToggleTreeCompat.StateName.GetValue(state);
-        }
+        private static string StateName(object state) => (string)ToggleTreeCompat.StateName.GetValue(state);
 
         private static object FindState(object machine, string titleId, bool receive) {
             var marker = $"({titleId}):";
             var matches = ToggleConversionRuntime.StatesOf(machine)
-                .Where(state => state != null && StateName(state) != null && StateName(state).Contains(marker))
-                .Where(state => receive
-                    ? StateName(state).StartsWith("Receive")
-                    : StateName(state).Contains("Send"))
-                .Where(state => !StateName(state).StartsWith("FPP"))
+                .Where(state => state != null && StateName(state) is string name
+                                && name.Contains(marker)
+                                && (receive ? name.StartsWith("Receive") : name.Contains("Send"))
+                                && !name.StartsWith("FPP"))
                 .ToList();
             if (matches.Count != 1) {
-                throw new Exception($"FuryPlusPlus sub-8-bit packing: expected exactly one " +
-                                    $"{(receive ? "receive" : "send")} state for sync id {titleId}, " +
-                                    $"found {matches.Count}.");
+                throw Fail($"expected exactly one {(receive ? "receive" : "send")} state for sync id " +
+                           $"{titleId}, found {matches.Count}.");
             }
             return matches[0];
         }
 
         /**
-         * The state's one parameter driver. VFBehaviourContainer holds VFBehaviour wrappers,
-         * not StateMachineBehaviours, so the driver has to come out through the typed
-         * accessor — an `OfType<VRCAvatarParameterDriver>()` over the container would compile
-         * and silently match nothing. The instance handed back is the wrapper's own copy, and
-         * Save clones from it, so mutating it here does reach the built controller.
+         * The parameter drivers in a VFBehaviourContainer. It holds VFBehaviour wrappers, so an
+         * OfType over the container would silently match nothing. Each driver is the wrapper's
+         * own instance, which Save clones, so mutating it reaches the built controller.
          */
+        private static List<VRCAvatarParameterDriver> Drivers(object container) {
+            return ((IEnumerable)driverBehavioursGet.Invoke(container, null)).Cast<VRCAvatarParameterDriver>().ToList();
+        }
+
         private static VRCAvatarParameterDriver SingleDriver(object state) {
-            var container = ToggleTreeCompat.StateBehaviours.GetValue(state);
-            var drivers = ((IEnumerable)driverBehavioursGet.Invoke(container, null))
-                .Cast<VRCAvatarParameterDriver>().ToList();
+            var drivers = Drivers(ToggleTreeCompat.StateBehaviours.GetValue(state));
             if (drivers.Count != 1) {
-                throw new Exception($"FuryPlusPlus sub-8-bit packing: expected one parameter driver on " +
-                                    $"'{StateName(state)}', found {drivers.Count}.");
+                throw Fail($"expected one parameter driver on '{StateName(state)}', found {drivers.Count}.");
             }
             return drivers[0];
         }
 
-        private static void RemoveEntries(
-            VRCAvatarParameterDriver driver,
-            ICollection<VRC_AvatarParameterDriver.Parameter> remove
-        ) {
+        private static void RemoveEntries(VRCAvatarParameterDriver driver, ICollection<DriverEntry> remove) {
             if (remove.Count == 0) return;
             driver.parameters = driver.parameters.Where(existing => !remove.Contains(existing)).ToList();
         }
 
         /**
-         * Adds one interstitial state after each affected batch's receive state. The
-         * receive state's outgoing transitions move onto the interstitial; the receive
-         * state unconditionally advances there after one frame, at which point the decode
-         * layer (which evaluates before this one) has processed the new slot value.
+         * Adds one interstitial state after each affected batch's receive state: the receive
+         * state's outgoing transitions move onto it, and the receive state advances there
+         * unconditionally after one frame, by which time the decode layer has seen the slot.
          */
-        private static void InsertDecodeStates(
-            object compressorLayer,
-            object machine,
-            List<PairPlan> plans,
-            string oneParam
-        ) {
+        private static void InsertDecodeStates(object compressorLayer, List<PairPlan> plans, string oneParam) {
             foreach (var group in plans.GroupBy(plan => plan.BatchNum)) {
-                var wanted = group.First().ReceiveDriver;
-                object receiveState = null;
-                if (wanted != null) {
-                    foreach (var state in ToggleConversionRuntime.StatesOf(machine)) {
-                        if (state == null) continue;
-                        var container = ToggleTreeCompat.StateBehaviours.GetValue(state);
-                        var hasIt = ((IEnumerable)driverBehavioursGet.Invoke(container, null))
-                            .Cast<VRCAvatarParameterDriver>()
-                            .Any(driver => ReferenceEquals(driver, wanted));
-                        if (hasIt) { receiveState = state; break; }
-                    }
-                }
-                if (receiveState == null) {
-                    throw new Exception("FuryPlusPlus sub-8-bit packing: receive state lookup failed.");
-                }
-
-                // NewState appends to this layer's state machine (and positions it) — the
-                // detached model has no ChildAnimatorState array to rebuild.
+                var receiveState = group.First().ReceiveState;
                 var decodeState = ReflectionUtils.InvokeUnwrapped(
                     ToggleTreeCompat.NewState, compressorLayer, new object[] { $"FPP Apply ({group.Key})" });
                 ToggleTreeCompat.StateWriteDefaults.SetValue(
                     decodeState, ToggleTreeCompat.StateWriteDefaults.GetValue(receiveState));
 
                 var decodeContainer = ToggleTreeCompat.StateBehaviours.GetValue(decodeState);
-                var addedWrapper = ReflectionUtils.InvokeUnwrapped(
-                    driverBehavioursAdd, decodeContainer, new object[] { null });
-                if (addedWrapper == null) {
-                    throw new Exception("FuryPlusPlus sub-8-bit packing: could not add the decode driver.");
-                }
-                var driver = ((IEnumerable)driverBehavioursGet.Invoke(decodeContainer, null))
-                    .Cast<VRCAvatarParameterDriver>().Single();
+                ReflectionUtils.InvokeUnwrapped(driverBehavioursAdd, decodeContainer, new object[] { null });
+                var driver = Drivers(decodeContainer).Single();
                 driver.localOnly = false;
                 foreach (var plan in group) {
-                    driver.parameters.Add(new VRC_AvatarParameterDriver.Parameter {
-                        type = VRC_AvatarParameterDriver.ChangeType.Copy,
-                        source = plan.HiOutAap,
-                        name = plan.Rep.name
+                    driver.parameters.Add(new DriverEntry {
+                        type = VRC_AvatarParameterDriver.ChangeType.Copy, source = plan.HiOutAap, name = plan.Rep.name
                     });
-                    driver.parameters.Add(new VRC_AvatarParameterDriver.Parameter {
-                        type = VRC_AvatarParameterDriver.ChangeType.Copy,
-                        source = plan.LoOutAap,
-                        name = plan.Partner.name
+                    driver.parameters.Add(new DriverEntry {
+                        type = VRC_AvatarParameterDriver.ChangeType.Copy, source = plan.LoOutAap, name = plan.Partner.name
                     });
                 }
 
-                // Move the receive state's outgoing transitions to the interstitial. Both
-                // .transitions are live Lists, so this is edit-in-place rather than reassign.
+                // Both transition lists are live, so edit in place.
                 var receiveTransitions = (IList)ToggleTreeCompat.StateTransitions.GetValue(receiveState);
                 var decodeTransitions = (IList)ToggleTreeCompat.StateTransitions.GetValue(decodeState);
                 var moved = receiveTransitions.Cast<object>().ToList();
@@ -554,26 +423,22 @@ namespace FuryPlusPlus {
                 ToggleTreeCompat.TrDestinationState.SetValue(advance, decodeState);
                 ToggleTreeCompat.TrHasExitTime.SetValue(advance, false);
                 ToggleTreeCompat.TrDuration.SetValue(advance, 0f);
-                // VFAvatarController.Always(), as VRCFury emits it since 1.1437.0.
                 ToggleTreeCompat.TrConditions.SetValue(advance, new[] {
-                    new AnimatorCondition {
-                        mode = AnimatorConditionMode.Greater, threshold = 0, parameter = oneParam
-                    }
+                    new AnimatorCondition { mode = AnimatorConditionMode.Greater, threshold = 0, parameter = oneParam }
                 });
                 receiveTransitions.Add(advance);
             }
         }
 
-        // ---- quantization ----
+        // ---- quantization: 16 plateaus across -1..1 ----
 
-        // 16 plateaus across -1..1; boundary k is where the quantized index switches to k.
+        /** Where the quantized index switches to k. */
         private static float Boundary(int k) {
             return (k - 0.5f) / 7.5f - 1f;
         }
 
         internal static int QuantizeIndex(float value) {
-            var index = (int)Math.Round((Mathf.Clamp(value, -1f, 1f) + 1f) / 2f * 15f,
-                MidpointRounding.AwayFromZero);
+            var index = (int)Math.Round((Mathf.Clamp(value, -1f, 1f) + 1f) / 2f * 15f, MidpointRounding.AwayFromZero);
             return Mathf.Clamp(index, 0, 15);
         }
 
@@ -581,48 +446,33 @@ namespace FuryPlusPlus {
             return index / 15f * 2f - 1f;
         }
 
-        // ---- encode / decode construction (raw Unity objects: immune to VRCFury's
-        //      factory prune, and serialized with the controller like stock's states) ----
+        // ---- encode / decode layers ----
 
         private static string MakeAap(object controller, string name, float def) {
-            var aap = ReflectionUtils.InvokeUnwrapped(CompressorCompat.CreateUniqueFloat, controller,
-                new[] { name, ToggleTreeCompat.FloatOrBool(def) });
-            return ToggleTreeCompat.ParamName(aap);
+            return ToggleTreeCompat.ParamName(ReflectionUtils.InvokeUnwrapped(CompressorCompat.CreateUniqueFloat,
+                controller, new[] { name, ToggleTreeCompat.FloatOrBool(def) }));
         }
 
-        private static string GetOneParamName(object controller) {
-            var one = ReflectionUtils.InvokeUnwrapped(ToggleTreeCompat.ControllerOne, controller, null);
-            return ToggleTreeCompat.ParamName(one);
-        }
-
-        /** An in-memory VFClip writing one or more AAPs at a constant value. */
+        /** An in-memory VFClip writing AAPs at constant values. */
         private static object AapClip(string name, params (string Param, float Value)[] curves) {
             var clip = ToggleTreeCompat.NewEmptyClip(name);
             foreach (var (param, value) in curves) {
                 var curve = CompressorCompat.FloatToCurve.Invoke(null, new object[] { value });
-                ReflectionUtils.InvokeUnwrapped(
-                    CompressorCompat.ClipSetAap, clip, new object[] { param, curve });
+                ReflectionUtils.InvokeUnwrapped(CompressorCompat.ClipSetAap, clip, new object[] { param, curve });
             }
             return clip;
         }
 
-        /** VFTree.Create already sets useAutomaticThresholds/normalizedBlendValues false. */
+        /** VFTree.Create already turns off automatic thresholds and normalized blend values. */
         private static object NewTree(string name, BlendTreeType type, string blendParam) {
-            return ToggleTreeCompat.TreeCreate.Invoke(
-                null, new object[] { name, type, blendParam, null });
+            return ToggleTreeCompat.TreeCreate.Invoke(null, new object[] { name, type, blendParam, null });
         }
 
-        private static object Child(object motion, float threshold, string directParam) {
+        private static void AddChild(object tree, object motion, float threshold, string directParam = null) {
             var child = ToggleTreeCompat.NewTreeChild();
             ToggleTreeCompat.ChildMotion.SetValue(child, motion);
             ToggleTreeCompat.ChildThreshold.SetValue(child, threshold);
-            if (directParam != null) {
-                ToggleTreeCompat.ChildDirectBlendParameter.SetValue(child, directParam);
-            }
-            return child;
-        }
-
-        private static void AddChild(object tree, object child) {
+            if (directParam != null) ToggleTreeCompat.ChildDirectBlendParameter.SetValue(child, directParam);
             ReflectionUtils.InvokeUnwrapped(ToggleTreeCompat.TreeAddChild, tree, new[] { child });
         }
 
@@ -632,22 +482,17 @@ namespace FuryPlusPlus {
             const float epsilon = 1e-4f;
             for (var k = 0; k <= 15; k++) {
                 var clip = AapClip($"{aap} = {k}", (aap, k * contributionPerIndex));
-                var start = k == 0 ? -1f : Boundary(k);
-                var end = k == 15 ? 1f : Boundary(k + 1) - epsilon;
-                AddChild(tree, Child(clip, start, null));
-                AddChild(tree, Child(clip, end, null));
+                AddChild(tree, clip, k == 0 ? -1f : Boundary(k));
+                AddChild(tree, clip, k == 15 ? 1f : Boundary(k + 1) - epsilon);
             }
             return tree;
         }
 
         private static object NewDbtLayer(object controller, string name, int insertAt) {
-            var layer = ReflectionUtils.InvokeUnwrapped(
-                ToggleTreeCompat.NewLayer, controller, new object[] { name, insertAt });
-            var state = ReflectionUtils.InvokeUnwrapped(
-                ToggleTreeCompat.NewState, layer, new object[] { "DBT" });
+            var layer = ReflectionUtils.InvokeUnwrapped(ToggleTreeCompat.NewLayer, controller, new object[] { name, insertAt });
+            var state = ReflectionUtils.InvokeUnwrapped(ToggleTreeCompat.NewState, layer, new object[] { "DBT" });
             var root = NewTree("DBT", BlendTreeType.Direct, null);
-            ReflectionUtils.InvokeUnwrapped(
-                ToggleTreeCompat.StateWithAnimation, state, new[] { root });
+            ReflectionUtils.InvokeUnwrapped(ToggleTreeCompat.StateWithAnimation, state, new[] { root });
             return root;
         }
 
@@ -655,36 +500,25 @@ namespace FuryPlusPlus {
             var root = NewDbtLayer(controller, "FuryPlusPlus Sub8 Encode", -1);
             foreach (var plan in plans) {
                 // Two step trees summing into the packed AAP: hi*16 + lo.
-                AddChild(root, Child(StepTree(plan.Rep.name, plan.PackedAap, 16f), 0, oneParam));
-                AddChild(root, Child(StepTree(plan.Partner.name, plan.PackedAap, 1f), 0, oneParam));
+                AddChild(root, StepTree(plan.Rep.name, plan.PackedAap, 16f), 0, oneParam);
+                AddChild(root, StepTree(plan.Partner.name, plan.PackedAap, 1f), 0, oneParam);
             }
         }
 
-        private static void BuildDecodeLayer(
-            object controller,
-            object compressorLayer,
-            List<PairPlan> plans,
-            string oneParam
-        ) {
-            // Must evaluate BEFORE the compressor layer so decoded AAPs are fresh by the
-            // time the interstitial state's driver fires (one frame after slot arrival).
-            var compressorIndex = (int)ReflectionUtils.InvokeUnwrapped(
-                ToggleTreeCompat.LayerGetId, compressorLayer, null);
-            if (compressorIndex < 0) compressorIndex = -1;
-
-            var root = NewDbtLayer(controller, "FuryPlusPlus Sub8 Decode", compressorIndex);
+        private static void BuildDecodeLayer(object controller, object compressorLayer, List<PairPlan> plans, string oneParam) {
+            // Inserted at the compressor's index, so it evaluates before it and the decoded AAPs
+            // are fresh when the interstitial driver fires.
+            var compressorIndex = (int)ReflectionUtils.InvokeUnwrapped(ToggleTreeCompat.LayerGetId, compressorLayer, null);
+            var root = NewDbtLayer(controller, "FuryPlusPlus Sub8 Decode", Math.Max(compressorIndex, -1));
             foreach (var plan in plans) {
-                var decode = NewTree($"FPP Sub8 decode {plan.SlotParamName}",
-                    BlendTreeType.Simple1D, plan.SlotParamName);
+                var decode = NewTree($"FPP Sub8 decode {plan.SlotParamName}", BlendTreeType.Simple1D, plan.SlotParamName);
                 for (var value = 0; value <= 255; value++) {
-                    var clip = AapClip(
-                        $"decode {value}",
+                    var clip = AapClip($"decode {value}",
                         (plan.HiOutAap, DecodeValue(value >> 4)),
-                        (plan.LoOutAap, DecodeValue(value & 15))
-                    );
-                    AddChild(decode, Child(clip, value, null));
+                        (plan.LoOutAap, DecodeValue(value & 15)));
+                    AddChild(decode, clip, value);
                 }
-                AddChild(root, Child(decode, 0, oneParam));
+                AddChild(root, decode, 0, oneParam);
             }
         }
     }

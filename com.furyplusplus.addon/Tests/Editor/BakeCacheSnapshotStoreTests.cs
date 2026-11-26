@@ -93,12 +93,12 @@ namespace FuryPlusPlus.Tests.Editor {
 
         [Test]
         public void TransientPathsAreRecognized() {
-            Assert.That(BakeCacheSnapshotStore.IsTransientPath(
+            Assert.That(BakeFingerprint.IsTransientPath(
                 "Packages/com.vrcfury.temp/Builds/Avatar/FX.controller"), Is.True);
-            Assert.That(BakeCacheSnapshotStore.IsTransientPath(
+            Assert.That(BakeFingerprint.IsTransientPath(
                 "Packages/nadena.dev.ndmf/__Generated/Avatar/_assets/assets.asset"), Is.True);
-            Assert.That(BakeCacheSnapshotStore.IsTransientPath("Assets/Textures/skin.png"), Is.False);
-            Assert.That(BakeCacheSnapshotStore.IsTransientPath(
+            Assert.That(BakeFingerprint.IsTransientPath("Assets/Textures/skin.png"), Is.False);
+            Assert.That(BakeFingerprint.IsTransientPath(
                 "Packages/com.furyplusplus.bakecache/Snapshots/x/container-000.asset"), Is.False);
         }
     }

@@ -3,407 +3,257 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 namespace FuryPlusPlus {
     /**
-     * Lazy area holder for the VRCFury members shared by the toggle→blendtree conversion
-     * modules (ToggleSeparateLocalModule / ToggleFadeModule / DbtConsolidationModule).
-     * First EnsureResolved pays; consuming modules Demand what they need in Install()
-     * (fail-closed). Also carries small invocation wrappers so the pass bodies never touch
-     * reflection primitives directly.
-     *
-     * As of VRCFury 1.1382 there is no live AnimatorStateMachine during a build: layers,
-     * state machines, states, transitions and motions are all detached VF* objects. Every
-     * member here therefore travels as `object`, and the graph walk goes
-     * VFLayer.stateMachine → VFStateMachine.states → VFState.transitions rather than through
-     * UnityEditor.Animations types. AnimatorCondition is the one exception — it is a public
-     * struct and VRCFury still stores conditions verbatim as AnimatorCondition[].
+     * VRCFury's detached animator model for the layer-rewriting quality modules: VFLayer →
+     * VFStateMachine → VFState → VFTransition plus VFTree/VFClip motions, all travelling as
+     * `object` (AnimatorCondition is the one Unity type VRCFury still stores verbatim).
+     * Members stay null when unresolved; consumers Demand what they use from Install().
      */
     internal static class ToggleTreeCompat {
+        private const BindingFlags InstanceFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        private const BindingFlags AllFlags = InstanceFlags | BindingFlags.Static;
         private static bool resolved;
-        internal static MethodInfo LayerToTreeApply;
-        internal static PropertyInfo StateSpeed;
-        internal static PropertyInfo StateMirror;
-        internal static PropertyInfo StateMirrorParamActive;
-        internal static PropertyInfo StateCycleOffset;
-        internal static PropertyInfo StateCycleOffsetParamActive;
 
-        // Layer / controller plumbing
-        internal static MethodInfo GetFx;                      // ControllersService.GetFx()
-        internal static MethodInfo GetLayers;                  // VFController.GetLayers()
-        internal static Type LayerType;                        // VF.Utils.Controller.VFLayer
-        /**
-         * VFController.GetRaw(), deleted in the detached-controller rewrite — there is no
-         * live AnimatorController during a build any more. Kept as a slot so the one module
-         * still written against the raw graph (CompressorSub8Module) fails closed with a
-         * precise message from its own Install instead of failing to compile.
-         */
-        internal static MethodInfo GetRaw;
-        internal static Type AvatarControllerType;             // VF.Utils.VFAvatarController
-        internal static MethodInfo NewLayer;                   // VFAvatarController.NewLayer(string, int)
-        internal static MethodInfo ControllerOne;              // VFAvatarController.One() → VFAParam
-        internal static MethodInfo NewState;                   // VFLayer.NewState(string)
-        internal static MethodInfo StateWithAnimation;         // VFState.WithAnimation(VFMotion)
-        internal static MethodInfo LayerRemove;                // VFLayer.Remove()
-        internal static MethodInfo LayerGetId;                 // VFLayer.GetLayerId()
-        internal static PropertyInfo LayerWeight;              // VFLayer.weight
-        internal static PropertyInfo LayerName;                // VFLayer.name
-        internal static PropertyInfo LayerMask;                // VFLayer.mask
-        internal static PropertyInfo LayerBlendingMode;        // VFLayer.blendingMode
-        internal static PropertyInfo LayerStateMachine;        // VFLayer.stateMachine
-        internal static PropertyInfo LayerHasSubMachines;      // VFLayer.hasSubMachines
-        internal static MethodInfo GetBindingsAnimatedInLayer; // LayerToTreeService.GetBindingsAnimatedInLayer(VFLayer)
-        internal static MethodInfo IsLayerTargeted;            // AnimatorLayerControlOffsetService.IsLayerTargeted(VFLayer)
-        internal static MethodInfo GetDefaultLayer;            // FixWriteDefaultsService.GetDefaultLayer()
-        internal static MethodInfo GetDefaultClip;             // FixWriteDefaultsService.GetDefaultClip()
-        internal static MethodInfo OptimizeLayer;              // LayerToTreeService.OptimizeLayer(...)
-        internal static MethodInfo Make0LengthClipForState;    // LayerToTreeService.Make0LengthClipForState(layer, state)
+        // Services and controllers
+        internal static MethodInfo GetFx, GetLayers, LayerToTreeApply, GetBindingsAnimatedInLayer, OptimizeLayer,
+            Make0LengthClipForState, IsLayerTargeted, GetDefaultLayer, GetDefaultClip, HasValidBinding, Smooth;
+        internal static FieldInfo LayerAvatarObject;
+        internal static Type AvatarControllerType;
+        internal static MethodInfo NewLayer, ControllerOne, ControllerTryGetParam, ControllerGetOrCreateFloat,
+            ParamSave;
+        internal static PropertyInfo ControllerParameters;
 
-        // VFStateMachine
-        internal static PropertyInfo SmStates;                 // .states → IReadOnlyList<VFState>
-        internal static PropertyInfo SmDefaultState;           // .defaultState
-        internal static PropertyInfo SmEntryTransitions;       // .entryTransitions
-        internal static PropertyInfo SmAnyStateTransitions;    // .anyStateTransitions
-        internal static PropertyInfo SmBehaviours;             // .behaviours (a List<VFBehaviour>)
+        // VFLayer
+        internal static Type LayerType;
+        internal static MethodInfo NewState, LayerRemove, LayerGetId;
+        internal static PropertyInfo LayerWeight, LayerName, LayerMask, LayerBlendingMode, LayerStateMachine,
+            LayerHasSubMachines;
 
-        // VFState
-        internal static PropertyInfo StateMotion;              // .motion → VFMotion
-        internal static PropertyInfo StateTransitions;         // .transitions → List<VFTransition>
-        internal static PropertyInfo StateBehaviours;          // .behaviours
-        internal static PropertyInfo StateName;                // .name
-        internal static PropertyInfo StateTimeParamActive;     // .timeParameterActive
-        internal static PropertyInfo StateSpeedParamActive;    // .speedParameterActive
+        // VFStateMachine, VFState, VFTransition
+        internal static PropertyInfo SmStates, SmDefaultState, SmEntryTransitions, SmAnyStateTransitions, SmBehaviours;
+        internal static PropertyInfo StateMotion, StateTransitions, StateBehaviours, StateName, StateWriteDefaults,
+            StateTimeParamActive, StateSpeedParamActive, StateSpeed, StateMirror, StateMirrorParamActive,
+            StateCycleOffset, StateCycleOffsetParamActive;
+        internal static MethodInfo StateWithAnimation, BehavioursAdd, BehavioursGet;
+        internal static Type TransitionType;
+        internal static PropertyInfo TrConditions, TrDestinationState, TrIsExit, TrHasExitTime, TrDuration,
+            TrHasFixedDuration;
 
-        // VFTransitionBase / VFTransition
-        internal static PropertyInfo TrConditions;             // .conditions → AnimatorCondition[]
-        internal static PropertyInfo TrDestinationState;       // .destinationState → VFState
-        internal static PropertyInfo TrIsExit;                 // .isExit
-        internal static PropertyInfo TrHasExitTime;            // .hasExitTime
-        internal static PropertyInfo TrDuration;               // .duration
+        // Motions and blend trees
+        internal static Type MotionType, ClipsIteratorType, TreeType, TreeChildType;
+        internal static MethodInfo MotionIsStatic, MotionEvaluate, ClipsFromMotion, DirectCreate, DirectAddWeighted,
+            DirectAddOne, Tree1DCreate, Tree1DAdd, TreeToMotionOp, TreeAddChild, TreeCreate;
+        internal static PropertyInfo TreeChildren, TreeBlendType, TreeNormalizedBlendValues, TreeBlendParameter,
+            TreeBlendParameterY;
+        internal static FieldInfo ChildMotion, ChildDirectBlendParameter, ChildThreshold;
+        private static MethodInfo clipCreate;
 
-        // Motion helpers
-        internal static Type MotionType;                       // VF.Utils.Controller.VFMotion
-        internal static MethodInfo MotionIsStatic;             // VFMotion.IsStatic()
-        internal static MethodInfo MotionEvaluate;             // VFMotion.EvaluateMotion(float)
-        internal static MethodInfo HasValidBinding;            // ValidateBindingsService.HasValidBinding(VFMotion, VFGameObject)
-        internal static FieldInfo LayerAvatarObject;           // LayerToTreeService.avatarObject
-        // VRCFury 1.1437.0 replaced the AnimatorControllerParameter list with VFAParam
-        // entries keyed by name. FindParameter/ParametersOf convert back through
-        // VFAParam.Save(), so the conversion modules keep reading Unity's parameter type.
-        internal static MethodInfo ControllerTryGetParam;      // VFController.TryGetParam(string, out VFAParam)
-        internal static PropertyInfo ControllerParameters;     // VFController.parameters → VFAParam[]
-        internal static MethodInfo ParamSave;                  // VFAParam.Save() → AnimatorControllerParameter
-        internal static MethodInfo ControllerGetOrCreateFloat; // VFController.GetOrCreateFloat(string, FloatOrBool)
-        internal static Type ClipsIteratorType;                // AnimatorIterator+Clips
-        internal static MethodInfo ClipsFromMotion;            // AnimatorIterator.Clips.From(VFMotion)
-        private static MethodInfo clipCreate;                  // VFClip.Create(string)
-
-        // Tree construction
-        internal static MethodInfo DirectCreate;               // VFBlendTreeDirect.Create(string) static
-        internal static MethodInfo DirectAddWeighted;          // VFBlendTreeDirect.Add(string, VFMotion)
-        internal static MethodInfo DirectAddOne;               // VFBlendTreeDirect.Add(VFMotion)
-        internal static MethodInfo Tree1DCreate;               // VFBlendTree1D.Create(string, string) static
-        internal static MethodInfo Tree1DAdd;                  // VFBlendTree1D.Add(float, VFMotion)
-        internal static MethodInfo TreeToMotionOp;             // VFBlendTree op_Implicit → VFMotion
-
-        // VFTree (a raw direct blendtree in the detached model) + its children
-        internal static Type TreeType;                         // VF.Utils.Controller.VFTree
-        internal static PropertyInfo TreeChildren;             // .children → IReadOnlyList<VFTreeChild>
-        internal static MethodInfo TreeAddChild;               // .AddChild(VFTreeChild)
-        internal static PropertyInfo TreeBlendType;            // .blendType
-        internal static PropertyInfo TreeNormalizedBlendValues;// .NormalizedBlendValues
-        internal static PropertyInfo TreeBlendParameter;       // .BlendParameter
-        internal static PropertyInfo TreeBlendParameterY;      // .BlendParameterY
-        internal static FieldInfo ChildMotion;                 // VFTreeChild.motion
-        internal static FieldInfo ChildDirectBlendParameter;   // VFTreeChild.directBlendParameter
-        internal static MethodInfo TreeCreate;                 // VFTree.Create(name, type, param, paramY)
-        internal static Type TreeChildType;                    // VF.Utils.Controller.VFTreeChild
-        internal static FieldInfo ChildThreshold;              // VFTreeChild.threshold
-
-        // State / transition construction (compressor surgery)
-        internal static PropertyInfo StateWriteDefaults;       // VFState.writeDefaultValues
-        internal static Type TransitionType;                   // VF.Utils.Controller.VFTransition
-        internal static PropertyInfo TrHasFixedDuration;       // VFTransition.hasFixedDuration
-        internal static MethodInfo BehavioursAdd;              // VFBehaviourContainer.AddBehaviour<T>(init)
-        internal static MethodInfo BehavioursGet;              // VFBehaviourContainer.GetBehaviours<T>()
-
-        // BlendtreeMath.Equals(VFAParam, float, string, float) → Condition { create }
-        internal static MethodInfo MathEquals;
-        internal static PropertyInfo FloatBoolCreate;
-        internal static ConstructorInfo VfaParamCtor;          // VFAParam(string, AnimatorControllerParameterType)
-        internal static MethodInfo VfaSetDefault;              // VFAParam.SetDefault(FloatOrBool)
-        internal static MethodInfo FloatOrBoolFromFloat;       // FloatOrBool.op_Implicit(float)
-        internal static PropertyInfo VfaParamName;             // VFAParam.name
-
-        // Smoothing (fade module only)
-        internal static MethodInfo Smooth;                     // SmoothingService.Smooth(tree,name,target,seconds,accel,min,max)
-
-        // VRC built-in globals that may legitimately exceed 1 as ints (mirror of stock guard)
+        // Parameters and BlendtreeMath
+        internal static MethodInfo MathEquals, VfaSetDefault, FloatOrBoolFromFloat;
+        internal static PropertyInfo FloatBoolCreate, VfaParamName;
+        internal static ConstructorInfo VfaParamCtor;
+        /** VRC built-ins that may legitimately exceed 1 as ints (FullControllerBuilder.VRChatGlobalParams). */
         internal static ISet<string> VrchatGlobalParams;
 
-        /**
-         * VRCFury's always-one float parameter naming convention (VF_<n>_One). Since 1.1437.0
-         * VFAvatarController.Always() is `One > 0`; the VF_<n>_True bool it used before is gone.
-         */
-        internal static readonly System.Text.RegularExpressions.Regex AlwaysOneParamName =
-            new System.Text.RegularExpressions.Regex(@"^VF_\d+_One$");
+        /** VRCFury's always-one float (VF_<n>_One); VFAvatarController.Always() is `One > 0`. */
+        internal static readonly Regex AlwaysOneParamName = new Regex(@"^VF_\d+_One$");
 
         internal static void EnsureResolved() {
             if (resolved) return;
             resolved = true;
 
-            const BindingFlags any = BindingFlags.Instance | BindingFlags.Static |
-                                     BindingFlags.Public | BindingFlags.NonPublic;
-            const BindingFlags inst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-
             var controllersServiceType = ReflectionUtils.FindType("VF.Service.ControllersService");
             var vfControllerType = ReflectionUtils.FindType("VF.Utils.Controller.VFController");
-            // VRCFury 1.1437.0 renamed ControllerManager to VFAvatarController.
             AvatarControllerType = ReflectionUtils.FindType("VF.Utils.VFAvatarController");
-            var layerType = ReflectionUtils.FindType("VF.Utils.Controller.VFLayer");
-            LayerType = layerType;
-            var stateMachineType = ReflectionUtils.FindType("VF.Utils.Controller.VFStateMachine");
-            var stateType = ReflectionUtils.FindType("VF.Utils.Controller.VFState");
-            var transitionBaseType = ReflectionUtils.FindType("VF.Utils.Controller.VFTransitionBase");
-            var transitionType = ReflectionUtils.FindType("VF.Utils.Controller.VFTransition");
+            LayerType = ReflectionUtils.FindType("VF.Utils.Controller.VFLayer");
             var layerToTreeType = ReflectionUtils.FindType("VF.Service.LayerToTreeService");
             LayerToTreeApply = ReflectionUtils.FindNoArgVoid(layerToTreeType, "Apply");
-            var layerControlType = ReflectionUtils.FindType("VF.Service.AnimatorLayerControlOffsetService");
-            var fixWdType = ReflectionUtils.FindType("VF.Service.FixWriteDefaultsService");
-            var validateType = ReflectionUtils.FindType("VF.Service.ValidateBindingsService");
-            var clipType = ReflectionUtils.FindType("VF.Utils.Controller.VFClip");
-            // The blendtree *builders* stayed in VF.Utils; only the model types (VFTree,
-            // VFTreeChild, VFClip, …) moved under VF.Utils.Controller.
-            var directType = ReflectionUtils.FindType("VF.Utils.VFBlendTreeDirect");
-            var tree1DType = ReflectionUtils.FindType("VF.Utils.VFBlendTree1D");
-            var treeBaseType = ReflectionUtils.FindType("VF.Utils.VFBlendTree");
-            var mathType = ReflectionUtils.FindType("VF.Utils.BlendtreeMath");
-            var floatBoolType = ReflectionUtils.FindType("VF.Utils.BlendtreeMath+Condition");
-            var floatOrBoolType = ReflectionUtils.FindType("VF.Utils.FloatOrBool");
-            var vfaParamType = ReflectionUtils.FindType("VF.Utils.Controller.VFAParam");
-            var smoothingType = ReflectionUtils.FindType("VF.Service.SmoothingService");
-            var fullControllerType = ReflectionUtils.FindType("VF.Feature.FullControllerBuilder");
-
             MotionType = ReflectionUtils.FindType("VF.Utils.Controller.VFMotion");
-            if (controllersServiceType == null || vfControllerType == null
-                || layerType == null || MotionType == null) {
+            if (controllersServiceType == null || vfControllerType == null || LayerType == null || MotionType == null) {
                 return;
             }
 
-            GetFx = ReflectionUtils.FindUniqueMethod(controllersServiceType, "GetFx",
-                method => method.GetParameters().Length == 0);
-            GetLayers = ReflectionUtils.FindUniqueMethod(vfControllerType, "GetLayers",
-                method => method.GetParameters().Length == 0);
-            // Expected to be null at this pin; see the field comment.
-            GetRaw = ReflectionUtils.FindUniqueMethod(vfControllerType, "GetRaw",
-                method => method.GetParameters().Length == 0);
-            NewLayer = AvatarControllerType == null ? null : ReflectionUtils.FindUniqueMethod(
-                AvatarControllerType, "NewLayer", method => method.GetParameters().Length == 2);
-            ControllerOne = AvatarControllerType == null ? null : ReflectionUtils.FindUniqueMethod(
-                AvatarControllerType, "One", method => method.GetParameters().Length == 0
-                                                       && method.ReturnType == vfaParamType);
-            NewState = ReflectionUtils.FindUniqueMethod(layerType, "NewState",
-                method => method.GetParameters().Length == 1);
-            StateWithAnimation = stateType == null ? null : ReflectionUtils.FindUniqueMethod(
-                stateType, "WithAnimation", method => method.GetParameters().Length == 1
-                    && method.GetParameters()[0].ParameterType == MotionType);
-            LayerRemove = ReflectionUtils.FindNoArgVoid(layerType, "Remove");
-            LayerGetId = ReflectionUtils.FindUniqueMethod(layerType, "GetLayerId",
-                method => method.GetParameters().Length == 0);
-            LayerWeight = layerType.GetProperty("weight", any);
-            LayerName = layerType.GetProperty("name", any);
-            LayerMask = layerType.GetProperty("mask", any);
-            LayerBlendingMode = layerType.GetProperty("blendingMode", any);
-            LayerStateMachine = layerType.GetProperty("stateMachine", any);
-            LayerHasSubMachines = layerType.GetProperty("hasSubMachines", any);
-            GetBindingsAnimatedInLayer = layerToTreeType == null ? null : ReflectionUtils.FindUniqueMethod(
-                layerToTreeType, "GetBindingsAnimatedInLayer", method => method.GetParameters().Length == 1);
-            IsLayerTargeted = layerControlType == null ? null : ReflectionUtils.FindUniqueMethod(
-                layerControlType, "IsLayerTargeted", method => method.GetParameters().Length == 1);
-            GetDefaultLayer = fixWdType == null ? null : ReflectionUtils.FindUniqueMethod(
-                fixWdType, "GetDefaultLayer", method => method.GetParameters().Length == 0);
-            GetDefaultClip = fixWdType == null ? null : ReflectionUtils.FindUniqueMethod(
-                fixWdType, "GetDefaultClip", method => method.GetParameters().Length == 0);
-            OptimizeLayer = layerToTreeType == null ? null : ReflectionUtils.FindUniqueMethod(
-                layerToTreeType, "OptimizeLayer", method => method.GetParameters().Length == 4);
-            Make0LengthClipForState = layerToTreeType == null ? null : ReflectionUtils.FindUniqueMethod(
-                layerToTreeType, "Make0LengthClipForState", method => method.GetParameters().Length == 2);
+            var stateMachineType = ReflectionUtils.FindType("VF.Utils.Controller.VFStateMachine");
+            var stateType = ReflectionUtils.FindType("VF.Utils.Controller.VFState");
+            var transitionBaseType = ReflectionUtils.FindType("VF.Utils.Controller.VFTransitionBase");
+            var fixWdType = ReflectionUtils.FindType("VF.Service.FixWriteDefaultsService");
+            var vfaParamType = ReflectionUtils.FindType("VF.Utils.Controller.VFAParam");
+            var floatOrBoolType = ReflectionUtils.FindType("VF.Utils.FloatOrBool");
+            var conditionType = ReflectionUtils.FindType("VF.Utils.BlendtreeMath+Condition");
+            // The blendtree builders stayed in VF.Utils; the model types live in VF.Utils.Controller.
+            var treeBaseType = ReflectionUtils.FindType("VF.Utils.VFBlendTree");
+            var directType = ReflectionUtils.FindType("VF.Utils.VFBlendTreeDirect");
+            var tree1DType = ReflectionUtils.FindType("VF.Utils.VFBlendTree1D");
+            var behaviourContainerType = ReflectionUtils.FindType("VF.Utils.Controller.VFBehaviourContainer");
+            TransitionType = ReflectionUtils.FindType("VF.Utils.Controller.VFTransition");
+            TreeType = ReflectionUtils.FindType("VF.Utils.Controller.VFTree");
+            TreeChildType = ReflectionUtils.FindType("VF.Utils.Controller.VFTreeChild");
+            ClipsIteratorType = ReflectionUtils.FindType("VF.Utils.AnimatorIterator+Clips");
 
-            if (stateMachineType != null) {
-                SmStates = stateMachineType.GetProperty("states", inst);
-                SmDefaultState = stateMachineType.GetProperty("defaultState", inst);
-                SmEntryTransitions = stateMachineType.GetProperty("entryTransitions", inst);
-                SmAnyStateTransitions = stateMachineType.GetProperty("anyStateTransitions", inst);
-                SmBehaviours = stateMachineType.GetProperty("behaviours", inst);
-            }
-            if (stateType != null) {
-                StateMotion = stateType.GetProperty("motion", inst);
-                StateTransitions = stateType.GetProperty("transitions", inst);
-                StateBehaviours = stateType.GetProperty("behaviours", inst);
-                StateName = stateType.GetProperty("name", inst);
-                StateTimeParamActive = stateType.GetProperty("timeParameterActive", inst);
-                StateSpeedParamActive = stateType.GetProperty("speedParameterActive", inst);
-                StateSpeed = stateType.GetProperty("speed", inst);
-                StateMirror = stateType.GetProperty("mirror", inst);
-                StateMirrorParamActive = stateType.GetProperty("mirrorParameterActive", inst);
-                StateCycleOffset = stateType.GetProperty("cycleOffset", inst);
-                StateCycleOffsetParamActive = stateType.GetProperty("cycleOffsetParameterActive", inst);
-            }
-            if (transitionBaseType != null) {
-                TrConditions = transitionBaseType.GetProperty("conditions", inst);
-                TrDestinationState = transitionBaseType.GetProperty("destinationState", inst);
-                TrIsExit = transitionBaseType.GetProperty("isExit", inst);
-            }
-            TrHasExitTime = transitionType?.GetProperty("hasExitTime", inst);
-            TrDuration = transitionType?.GetProperty("duration", inst);
+            GetFx = Method(controllersServiceType, "GetFx", 0);
+            GetLayers = Method(vfControllerType, "GetLayers", 0);
+            NewLayer = Method(AvatarControllerType, "NewLayer", 2);
+            ControllerOne = ReflectionUtils.FindUniqueMethod(AvatarControllerType, "One",
+                method => method.GetParameters().Length == 0 && method.ReturnType == vfaParamType);
+            NewState = Method(LayerType, "NewState", 1);
+            LayerRemove = ReflectionUtils.FindNoArgVoid(LayerType, "Remove");
+            LayerGetId = Method(LayerType, "GetLayerId", 0);
+            LayerWeight = Prop(LayerType, "weight", AllFlags);
+            LayerName = Prop(LayerType, "name", AllFlags);
+            LayerMask = Prop(LayerType, "mask", AllFlags);
+            LayerBlendingMode = Prop(LayerType, "blendingMode", AllFlags);
+            LayerStateMachine = Prop(LayerType, "stateMachine", AllFlags);
+            LayerHasSubMachines = Prop(LayerType, "hasSubMachines", AllFlags);
+            GetBindingsAnimatedInLayer = Method(layerToTreeType, "GetBindingsAnimatedInLayer", 1);
+            OptimizeLayer = Method(layerToTreeType, "OptimizeLayer", 4);
+            Make0LengthClipForState = Method(layerToTreeType, "Make0LengthClipForState", 2);
+            LayerAvatarObject = layerToTreeType?.GetField("avatarObject", InstanceFlags);
+            IsLayerTargeted = Method(
+                ReflectionUtils.FindType("VF.Service.AnimatorLayerControlOffsetService"), "IsLayerTargeted", 1);
+            GetDefaultLayer = Method(fixWdType, "GetDefaultLayer", 0);
+            GetDefaultClip = Method(fixWdType, "GetDefaultClip", 0);
 
-            MotionIsStatic = ReflectionUtils.FindUniqueMethod(MotionType, "IsStatic",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            SmStates = Prop(stateMachineType, "states");
+            SmDefaultState = Prop(stateMachineType, "defaultState");
+            SmEntryTransitions = Prop(stateMachineType, "entryTransitions");
+            SmAnyStateTransitions = Prop(stateMachineType, "anyStateTransitions");
+            SmBehaviours = Prop(stateMachineType, "behaviours");
+            StateMotion = Prop(stateType, "motion");
+            StateTransitions = Prop(stateType, "transitions");
+            StateBehaviours = Prop(stateType, "behaviours");
+            StateName = Prop(stateType, "name");
+            StateWriteDefaults = Prop(stateType, "writeDefaultValues");
+            StateTimeParamActive = Prop(stateType, "timeParameterActive");
+            StateSpeedParamActive = Prop(stateType, "speedParameterActive");
+            StateSpeed = Prop(stateType, "speed");
+            StateMirror = Prop(stateType, "mirror");
+            StateMirrorParamActive = Prop(stateType, "mirrorParameterActive");
+            StateCycleOffset = Prop(stateType, "cycleOffset");
+            StateCycleOffsetParamActive = Prop(stateType, "cycleOffsetParameterActive");
+            StateWithAnimation = ReflectionUtils.FindUniqueMethod(stateType, "WithAnimation",
+                method => method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType == MotionType);
+            BehavioursAdd = ReflectionUtils.FindUniqueMethod(behaviourContainerType, "AddBehaviour", InstanceFlags,
+                method => method.IsGenericMethodDefinition && method.GetParameters().Length == 1);
+            BehavioursGet = ReflectionUtils.FindUniqueMethod(behaviourContainerType, "GetBehaviours", InstanceFlags,
+                method => method.IsGenericMethodDefinition && method.GetParameters().Length == 0);
+            TrConditions = Prop(transitionBaseType, "conditions");
+            TrDestinationState = Prop(transitionBaseType, "destinationState");
+            TrIsExit = Prop(transitionBaseType, "isExit");
+            TrHasExitTime = Prop(TransitionType, "hasExitTime");
+            TrDuration = Prop(TransitionType, "duration");
+            TrHasFixedDuration = Prop(TransitionType, "hasFixedDuration");
+
+            MotionIsStatic = ReflectionUtils.FindUniqueMethod(MotionType, "IsStatic", InstanceFlags,
                 method => method.GetParameters().Length == 0);
-            MotionEvaluate = ReflectionUtils.FindUniqueMethod(MotionType, "EvaluateMotion",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            MotionEvaluate = ReflectionUtils.FindUniqueMethod(MotionType, "EvaluateMotion", InstanceFlags,
                 method => method.GetParameters().Length == 1);
-            HasValidBinding = validateType == null ? null : ReflectionUtils.FindUniqueMethod(
-                validateType, "HasValidBinding", method => {
+            HasValidBinding = ReflectionUtils.FindUniqueMethod(
+                ReflectionUtils.FindType("VF.Service.ValidateBindingsService"), "HasValidBinding", method => {
                     var parameters = method.GetParameters();
                     return parameters.Length == 2
                            && parameters[0].ParameterType == MotionType
                            && parameters[1].ParameterType.FullName == "VF.Utils.VFGameObject";
                 });
-            LayerAvatarObject = layerToTreeType?.GetField("avatarObject", inst);
-            clipCreate = clipType == null ? null : ReflectionUtils.FindUniqueMethod(
-                clipType, "Create", method => method.IsStatic && method.GetParameters().Length == 1);
-            if (vfaParamType != null) {
-                ControllerTryGetParam = ReflectionUtils.FindMethodWithSignature(
-                    vfControllerType, "TryGetParam",
-                    typeof(bool), typeof(string), vfaParamType.MakeByRefType());
-                var parameters = vfControllerType.GetProperty("parameters", inst);
-                ControllerParameters = parameters?.PropertyType == vfaParamType.MakeArrayType() ? parameters : null;
-                ParamSave = ReflectionUtils.FindUniqueMethod(vfaParamType, "Save",
-                    method => !method.IsStatic && method.GetParameters().Length == 0
-                              && method.ReturnType == typeof(UnityEngine.AnimatorControllerParameter));
-                ControllerGetOrCreateFloat = floatOrBoolType == null ? null : ReflectionUtils.FindMethodWithSignature(
-                    vfControllerType, "GetOrCreateFloat", vfaParamType, typeof(string), floatOrBoolType);
-            }
-            ClipsIteratorType = ReflectionUtils.FindType("VF.Utils.AnimatorIterator+Clips");
-            // Since VRCFury 1.1443.0 Clips inherits From(VFMotion) from MotionIterator<VFClip>
-            // instead of declaring it, so include inherited members (one per override chain).
-            ClipsFromMotion = ClipsIteratorType == null ? null : ReflectionUtils.FindUniqueMethod(
-                ClipsIteratorType, "From",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            clipCreate = StaticMethod(ReflectionUtils.FindType("VF.Utils.Controller.VFClip"), "Create", 1);
+            // Clips inherits From(VFMotion) from MotionIterator<VFClip>, so include inherited members.
+            ClipsFromMotion = ReflectionUtils.FindUniqueMethod(ClipsIteratorType, "From", InstanceFlags,
                 method => !method.ContainsGenericParameters
                           && method.GetParameters().Length == 1
                           && method.GetParameters()[0].ParameterType == MotionType);
-
-            if (directType != null) {
-                DirectCreate = ReflectionUtils.FindUniqueMethod(directType, "Create",
-                    method => method.IsStatic && method.GetParameters().Length == 1);
-                DirectAddWeighted = ReflectionUtils.FindUniqueMethod(directType, "Add",
-                    method => method.GetParameters().Length == 2
-                              && method.GetParameters()[0].ParameterType == typeof(string));
-                DirectAddOne = ReflectionUtils.FindUniqueMethod(directType, "Add",
-                    method => method.GetParameters().Length == 1
-                              && method.GetParameters()[0].ParameterType == MotionType);
-            }
-            if (tree1DType != null) {
-                Tree1DCreate = ReflectionUtils.FindUniqueMethod(tree1DType, "Create",
-                    method => method.IsStatic && method.GetParameters().Length == 2);
-                Tree1DAdd = ReflectionUtils.FindUniqueMethod(tree1DType, "Add",
-                    method => method.GetParameters().Length == 2
-                              && method.GetParameters()[0].ParameterType == typeof(float));
-            }
-            // The blendtree wrappers are no longer a thin shell over a raw BlendTree field —
-            // they convert to VFMotion through a public implicit operator.
-            TreeToMotionOp = treeBaseType == null ? null : ReflectionUtils.FindUniqueMethod(
-                treeBaseType, "op_Implicit",
+            DirectCreate = StaticMethod(directType, "Create", 1);
+            DirectAddWeighted = ReflectionUtils.FindUniqueMethod(directType, "Add",
+                method => method.GetParameters().Length == 2
+                          && method.GetParameters()[0].ParameterType == typeof(string));
+            DirectAddOne = ReflectionUtils.FindUniqueMethod(directType, "Add",
+                method => method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType == MotionType);
+            Tree1DCreate = StaticMethod(tree1DType, "Create", 2);
+            Tree1DAdd = ReflectionUtils.FindUniqueMethod(tree1DType, "Add",
+                method => method.GetParameters().Length == 2
+                          && method.GetParameters()[0].ParameterType == typeof(float));
+            TreeToMotionOp = ReflectionUtils.FindUniqueMethod(treeBaseType, "op_Implicit",
                 method => method.IsStatic
                           && method.ReturnType == MotionType
                           && method.GetParameters().Length == 1
                           && method.GetParameters()[0].ParameterType == treeBaseType);
+            TreeChildren = Prop(TreeType, "children");
+            TreeAddChild = Method(TreeType, "AddChild", 1);
+            TreeBlendType = Prop(TreeType, "blendType");
+            TreeNormalizedBlendValues = Prop(TreeType, "NormalizedBlendValues");
+            TreeBlendParameter = Prop(TreeType, "BlendParameter");
+            TreeBlendParameterY = Prop(TreeType, "BlendParameterY");
+            TreeCreate = StaticMethod(TreeType, "Create", 4);
+            ChildMotion = TreeChildType?.GetField("motion", InstanceFlags);
+            ChildDirectBlendParameter = TreeChildType?.GetField("directBlendParameter", InstanceFlags);
+            ChildThreshold = TreeChildType?.GetField("threshold", InstanceFlags);
 
-            TreeType = ReflectionUtils.FindType("VF.Utils.Controller.VFTree");
-            if (TreeType != null) {
-                TreeChildren = TreeType.GetProperty("children", inst);
-                TreeAddChild = ReflectionUtils.FindUniqueMethod(TreeType, "AddChild",
-                    method => method.GetParameters().Length == 1);
-                TreeBlendType = TreeType.GetProperty("blendType", inst);
-                TreeNormalizedBlendValues = TreeType.GetProperty("NormalizedBlendValues", inst);
-                TreeBlendParameter = TreeType.GetProperty("BlendParameter", inst);
-                TreeBlendParameterY = TreeType.GetProperty("BlendParameterY", inst);
-            }
-            if (TreeType != null) {
-                TreeCreate = ReflectionUtils.FindUniqueMethod(TreeType, "Create",
-                    method => method.IsStatic && method.GetParameters().Length == 4);
-            }
-            TreeChildType = ReflectionUtils.FindType("VF.Utils.Controller.VFTreeChild");
-            ChildMotion = TreeChildType?.GetField("motion", inst);
-            ChildDirectBlendParameter = TreeChildType?.GetField("directBlendParameter", inst);
-            ChildThreshold = TreeChildType?.GetField("threshold", inst);
-
-            StateWriteDefaults = stateType?.GetProperty("writeDefaultValues", inst);
-            TransitionType = ReflectionUtils.FindType("VF.Utils.Controller.VFTransition");
-            TrHasFixedDuration = TransitionType?.GetProperty("hasFixedDuration", inst);
-            var behaviourContainerType = ReflectionUtils.FindType("VF.Utils.Controller.VFBehaviourContainer");
-            if (behaviourContainerType != null) {
-                BehavioursAdd = ReflectionUtils.FindUniqueMethod(behaviourContainerType, "AddBehaviour",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    method => method.IsGenericMethodDefinition && method.GetParameters().Length == 1);
-                BehavioursGet = ReflectionUtils.FindUniqueMethod(behaviourContainerType, "GetBehaviours",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    method => method.IsGenericMethodDefinition && method.GetParameters().Length == 0);
-            }
-
-            if (mathType != null && vfaParamType != null) {
-                MathEquals = ReflectionUtils.FindUniqueMethod(mathType, "Equals",
-                    method => method.IsStatic && method.GetParameters().Length == 4
-                              && method.GetParameters()[0].ParameterType == vfaParamType
-                              && method.GetParameters()[1].ParameterType == typeof(float)
-                              && method.ReturnType == floatBoolType);
-            }
-            FloatBoolCreate = floatBoolType?.GetProperty("create", any);
+            // Parameters are VFAParam entries; FindParameter/ParametersOf convert back through Save().
             if (vfaParamType != null) {
-                VfaParamCtor = vfaParamType.GetConstructor(inst, null,
+                ControllerTryGetParam = ReflectionUtils.FindMethodWithSignature(vfControllerType, "TryGetParam",
+                    typeof(bool), typeof(string), vfaParamType.MakeByRefType());
+                var parameters = vfControllerType.GetProperty("parameters", InstanceFlags);
+                ControllerParameters = parameters?.PropertyType == vfaParamType.MakeArrayType() ? parameters : null;
+                VfaParamCtor = vfaParamType.GetConstructor(InstanceFlags, null,
                     new[] { typeof(string), typeof(UnityEngine.AnimatorControllerParameterType) }, null);
-                VfaSetDefault = floatOrBoolType == null ? null : ReflectionUtils.FindMethodWithSignature(
-                    vfaParamType, "SetDefault", typeof(void), floatOrBoolType);
-                VfaParamName = vfaParamType.GetProperty("name", inst);
+                VfaParamName = vfaParamType.GetProperty("name", InstanceFlags);
                 if (VfaParamName?.PropertyType != typeof(string)) VfaParamName = null;
             }
+            ParamSave = ReflectionUtils.FindUniqueMethod(vfaParamType, "Save",
+                method => !method.IsStatic && method.GetParameters().Length == 0
+                          && method.ReturnType == typeof(UnityEngine.AnimatorControllerParameter));
+            ControllerGetOrCreateFloat = ReflectionUtils.FindMethodWithSignature(
+                vfControllerType, "GetOrCreateFloat", vfaParamType, typeof(string), floatOrBoolType);
+            VfaSetDefault = ReflectionUtils.FindMethodWithSignature(
+                vfaParamType, "SetDefault", typeof(void), floatOrBoolType);
             FloatOrBoolFromFloat = floatOrBoolType?
                 .GetMethods(BindingFlags.Static | BindingFlags.Public)
                 .SingleOrDefault(method => method.Name == "op_Implicit"
                                            && method.ReturnType == floatOrBoolType
                                            && method.GetParameters().Length == 1
                                            && method.GetParameters()[0].ParameterType == typeof(float));
+            MathEquals = ReflectionUtils.FindUniqueMethod(ReflectionUtils.FindType("VF.Utils.BlendtreeMath"), "Equals",
+                method => method.IsStatic && method.GetParameters().Length == 4
+                          && method.GetParameters()[0].ParameterType == vfaParamType
+                          && method.GetParameters()[1].ParameterType == typeof(float)
+                          && method.ReturnType == conditionType);
+            FloatBoolCreate = Prop(conditionType, "create", AllFlags);
 
-            Smooth = smoothingType == null ? null : ReflectionUtils.FindUniqueMethod(
-                smoothingType, "Smooth", method => method.GetParameters().Length == 7);
-
-            var globalsField = fullControllerType?.GetField("VRChatGlobalParams",
-                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-            if (globalsField?.GetValue(null) is IEnumerable globals) {
-                VrchatGlobalParams = new HashSet<string>(globals.OfType<string>());
-            }
+            Smooth = Method(ReflectionUtils.FindType("VF.Service.SmoothingService"), "Smooth", 7);
+            var globals = ReflectionUtils.FindType("VF.Feature.FullControllerBuilder")?
+                .GetField("VRChatGlobalParams", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?
+                .GetValue(null) as IEnumerable;
+            if (globals != null) VrchatGlobalParams = new HashSet<string>(globals.OfType<string>());
         }
 
-        /** Demands every member the conversion modules share; call from Install(). */
-        internal static void DemandCore() {
+        private static MethodInfo Method(Type type, string name, int parameterCount) =>
+            ReflectionUtils.FindUniqueMethod(type, name, method => method.GetParameters().Length == parameterCount);
+
+        private static MethodInfo StaticMethod(Type type, string name, int parameterCount) =>
+            ReflectionUtils.FindUniqueMethod(type, name,
+                method => method.IsStatic && method.GetParameters().Length == parameterCount);
+
+        private static PropertyInfo Prop(Type type, string name, BindingFlags flags = InstanceFlags) =>
+            type?.GetProperty(name, flags);
+
+        /** The layer graph every layer-rewriting pass walks; call from Install(). */
+        internal static void DemandLayerGraph() {
             EnsureResolved();
+            ReflectionUtils.Demand(LayerType, "VF.Utils.Controller.VFLayer");
             ReflectionUtils.Demand(GetFx, "ControllersService.GetFx()");
             ReflectionUtils.Demand(GetLayers, "VFController.GetLayers()");
-            ReflectionUtils.Demand(NewLayer, "VFAvatarController.NewLayer(string, int)");
-            ReflectionUtils.Demand(NewState, "VFLayer.NewState(string)");
-            ReflectionUtils.Demand(StateWithAnimation, "VFState.WithAnimation(VFMotion)");
+            ReflectionUtils.Demand(GetDefaultLayer, "FixWriteDefaultsService.GetDefaultLayer()");
+            ReflectionUtils.Demand(GetBindingsAnimatedInLayer,
+                "LayerToTreeService.GetBindingsAnimatedInLayer(VFLayer)");
+            ReflectionUtils.Demand(IsLayerTargeted, "AnimatorLayerControlOffsetService.IsLayerTargeted(VFLayer)");
             ReflectionUtils.Demand(LayerRemove, "VFLayer.Remove()");
-            ReflectionUtils.Demand(LayerGetId, "VFLayer.GetLayerId()");
             ReflectionUtils.Demand(LayerWeight, "VFLayer.weight");
             ReflectionUtils.Demand(LayerName, "VFLayer.name");
+            ReflectionUtils.Demand(LayerMask, "VFLayer.mask");
             ReflectionUtils.Demand(LayerBlendingMode, "VFLayer.blendingMode");
             ReflectionUtils.Demand(LayerStateMachine, "VFLayer.stateMachine");
             ReflectionUtils.Demand(LayerHasSubMachines, "VFLayer.hasSubMachines");
-            ReflectionUtils.Demand(GetBindingsAnimatedInLayer, "LayerToTreeService.GetBindingsAnimatedInLayer(VFLayer)");
-            ReflectionUtils.Demand(IsLayerTargeted, "AnimatorLayerControlOffsetService.IsLayerTargeted(VFLayer)");
-            ReflectionUtils.Demand(GetDefaultLayer, "FixWriteDefaultsService.GetDefaultLayer()");
             ReflectionUtils.Demand(SmStates, "VFStateMachine.states");
             ReflectionUtils.Demand(SmDefaultState, "VFStateMachine.defaultState");
             ReflectionUtils.Demand(SmEntryTransitions, "VFStateMachine.entryTransitions");
@@ -412,21 +262,25 @@ namespace FuryPlusPlus {
             ReflectionUtils.Demand(StateMotion, "VFState.motion");
             ReflectionUtils.Demand(StateTransitions, "VFState.transitions");
             ReflectionUtils.Demand(StateBehaviours, "VFState.behaviours");
-            ReflectionUtils.Demand(StateTimeParamActive, "VFState.timeParameterActive");
-            ReflectionUtils.Demand(StateSpeedParamActive, "VFState.speedParameterActive");
             DemandStatePlayback();
-            ReflectionUtils.Demand(LayerMask, "VFLayer.mask");
-            ReflectionUtils.Demand(TrHasFixedDuration, "VFTransition.hasFixedDuration");
+        }
+
+        /** Everything the toggle→blendtree conversions use; call from Install(). */
+        internal static void DemandCore() {
+            DemandLayerGraph();
+            ReflectionUtils.Demand(NewLayer, "VFAvatarController.NewLayer(string, int)");
+            ReflectionUtils.Demand(NewState, "VFLayer.NewState(string)");
+            ReflectionUtils.Demand(StateWithAnimation, "VFState.WithAnimation(VFMotion)");
+            ReflectionUtils.Demand(LayerGetId, "VFLayer.GetLayerId()");
             ReflectionUtils.Demand(TrConditions, "VFTransitionBase.conditions");
             ReflectionUtils.Demand(TrDestinationState, "VFTransitionBase.destinationState");
             ReflectionUtils.Demand(TrIsExit, "VFTransitionBase.isExit");
             ReflectionUtils.Demand(TrHasExitTime, "VFTransition.hasExitTime");
             ReflectionUtils.Demand(TrDuration, "VFTransition.duration");
+            ReflectionUtils.Demand(TrHasFixedDuration, "VFTransition.hasFixedDuration");
             ReflectionUtils.Demand(MotionIsStatic, "VFMotion.IsStatic()");
             ReflectionUtils.Demand(MotionEvaluate, "VFMotion.EvaluateMotion(fraction)");
-            ReflectionUtils.Demand(
-                HasValidBinding,
-                "ValidateBindingsService.HasValidBinding(VFMotion, VFGameObject)");
+            ReflectionUtils.Demand(HasValidBinding, "ValidateBindingsService.HasValidBinding(VFMotion, VFGameObject)");
             ReflectionUtils.Demand(LayerAvatarObject, "LayerToTreeService.avatarObject");
             DemandParameterLookup();
             ReflectionUtils.Demand(ClipsFromMotion, "AnimatorIterator.Clips.From(VFMotion)");
@@ -460,36 +314,7 @@ namespace FuryPlusPlus {
             ReflectionUtils.Demand(VfaParamName, "VFAParam.name");
         }
 
-        // ---- invocation wrappers ----
-
-        /**
-         * The controller's parameter as Unity would save it, or null when it is not declared.
-         * A fresh copy: writing to it never reaches the controller.
-         */
-        internal static UnityEngine.AnimatorControllerParameter FindParameter(object controller, string name) {
-            if (name == null) return null;
-            var args = new object[] { name, null };
-            if (!(bool)ReflectionUtils.InvokeUnwrapped(ControllerTryGetParam, controller, args)) return null;
-            return (UnityEngine.AnimatorControllerParameter)ReflectionUtils.InvokeUnwrapped(ParamSave, args[1], null);
-        }
-
-        /** Every declared parameter, as Unity would save it (fresh copies). */
-        internal static UnityEngine.AnimatorControllerParameter[] ParametersOf(object controller) {
-            return ((IEnumerable)ControllerParameters.GetValue(controller))
-                .Cast<object>()
-                .Select(parameter => (UnityEngine.AnimatorControllerParameter)
-                    ReflectionUtils.InvokeUnwrapped(ParamSave, parameter, null))
-                .ToArray();
-        }
-
-        /** VFAParam.name */
-        internal static string ParamName(object vfaParam) {
-            return (string)VfaParamName.GetValue(vfaParam);
-        }
-
-        internal static object FloatOrBool(float value) {
-            return FloatOrBoolFromFloat.Invoke(null, new object[] { value });
-        }
+        /** The VFState playback settings a converted state must leave at their defaults. */
         internal static void DemandStatePlayback() {
             ReflectionUtils.Demand(StateSpeed, "VFState.speed");
             ReflectionUtils.Demand(StateMirror, "VFState.mirror");
@@ -500,43 +325,49 @@ namespace FuryPlusPlus {
             ReflectionUtils.Demand(StateSpeedParamActive, "VFState.speedParameterActive");
         }
 
-        /** An empty in-memory clip. Replaces VrcfObjectFactory.Create<AnimationClip>(). */
-        internal static object NewEmptyClip(string name) {
-            return clipCreate.Invoke(null, new object[] { name });
+        /** The parameter as Unity would save it (a fresh copy), or null when it is not declared. */
+        internal static UnityEngine.AnimatorControllerParameter FindParameter(object controller, string name) {
+            if (name == null) return null;
+            var args = new object[] { name, null };
+            if (!(bool)ReflectionUtils.InvokeUnwrapped(ControllerTryGetParam, controller, args)) return null;
+            return (UnityEngine.AnimatorControllerParameter)ReflectionUtils.InvokeUnwrapped(ParamSave, args[1], null);
         }
 
-        internal static object NewClipsIterator() {
-            return Activator.CreateInstance(ClipsIteratorType);
-        }
+        /** Every declared parameter as Unity would save it (fresh copies). */
+        internal static UnityEngine.AnimatorControllerParameter[] ParametersOf(object controller) =>
+            ((IEnumerable)ControllerParameters.GetValue(controller))
+            .Cast<object>()
+            .Select(parameter => (UnityEngine.AnimatorControllerParameter)
+                ReflectionUtils.InvokeUnwrapped(ParamSave, parameter, null))
+            .ToArray();
 
-        internal static object NewTransition() {
-            return Activator.CreateInstance(TransitionType, nonPublic: true);
-        }
+        internal static string ParamName(object vfaParam) => (string)VfaParamName.GetValue(vfaParam);
 
-        internal static object NewTreeChild() {
-            return Activator.CreateInstance(TreeChildType);
-        }
+        internal static object FloatOrBool(float value) => FloatOrBoolFromFloat.Invoke(null, new object[] { value });
 
-        internal static MethodInfo CloseBehavioursAdd(Type behaviourType) {
-            return BehavioursAdd.MakeGenericMethod(behaviourType);
-        }
+        /** An empty in-memory clip. */
+        internal static object NewEmptyClip(string name) => clipCreate.Invoke(null, new object[] { name });
 
-        internal static MethodInfo CloseBehavioursGet(Type behaviourType) {
-            return BehavioursGet.MakeGenericMethod(behaviourType);
-        }
+        internal static object NewClipsIterator() => Activator.CreateInstance(ClipsIteratorType);
 
-        internal static object TreeToMotion(object vfBlendTree) {
-            return TreeToMotionOp.Invoke(null, new[] { vfBlendTree });
-        }
+        internal static object NewTransition() => Activator.CreateInstance(TransitionType, nonPublic: true);
 
-        internal static object GetBindingRoot(object layerToTreeService) {
-            return LayerAvatarObject.GetValue(layerToTreeService);
-        }
+        internal static object NewTreeChild() => Activator.CreateInstance(TreeChildType);
+
+        internal static MethodInfo CloseBehavioursAdd(Type behaviourType) =>
+            BehavioursAdd.MakeGenericMethod(behaviourType);
+
+        internal static MethodInfo CloseBehavioursGet(Type behaviourType) =>
+            BehavioursGet.MakeGenericMethod(behaviourType);
+
+        internal static object TreeToMotion(object vfBlendTree) => TreeToMotionOp.Invoke(null, new[] { vfBlendTree });
+
+        internal static object GetBindingRoot(object layerToTreeService) =>
+            LayerAvatarObject.GetValue(layerToTreeService);
 
         /**
-         * A float VFAParam not attached to any controller: the stand-in VRCFury's own
-         * `new VFAFloat(name, def)` was before 1.1437.0. Only its name and default are read
-         * by BlendtreeMath and SmoothingService.
+         * A float VFAParam joined to no controller, standing in for VRCFury's old
+         * `new VFAFloat(name, def)`. BlendtreeMath and SmoothingService read only its name and default.
          */
         internal static object MakeVfaFloat(string name, float def) {
             var parameter = VfaParamCtor.Invoke(new object[] {
@@ -548,18 +379,15 @@ namespace FuryPlusPlus {
 
         /** BlendtreeMath.Equals(param, threshold).create(whenTrue, whenFalse) */
         internal static object EqualsSelect(string param, float threshold, object whenTrue, object whenFalse) {
-            var floatBool = MathEquals.Invoke(null, new[] {
+            var condition = MathEquals.Invoke(null, new[] {
                 MakeVfaFloat(param, 0f), (object)threshold, null, (object)0f
             });
-            var create = (Delegate)FloatBoolCreate.GetValue(floatBool);
-            return create.DynamicInvoke(whenTrue, whenFalse);
+            return ((Delegate)FloatBoolCreate.GetValue(condition)).DynamicInvoke(whenTrue, whenFalse);
         }
 
         /**
-         * Replicates DbtLayerService.Create: a new end-of-stack layer holding one direct tree.
-         * The service itself is [VFPrototypeScope] — it names the layer after whichever
-         * builder asked for it — so it cannot be resolved from the injector and these four
-         * lines are mirrored here instead.
+         * DbtLayerService.Create: a new end-of-stack layer holding one direct tree. The service is
+         * [VFPrototypeScope] (it names the layer after its requester), so it is mirrored here.
          */
         internal static object CreateDbtLayer(object fx, string name) {
             var layer = ReflectionUtils.InvokeUnwrapped(NewLayer, fx, new object[] { name, -1 });

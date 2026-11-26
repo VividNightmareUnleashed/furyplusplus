@@ -8,13 +8,11 @@ using Object = UnityEngine.Object;
 
 namespace FuryPlusPlus {
     /**
-     * VFGameObject.Destroy normally discovers every PhysBone, PhysBone collider, and
-     * contact in the upload root again for every pruned Armature Link object. This patch
-     * snapshots those three ordered component sequences immediately before the first prune
-     * and reuses them while preserving VRCFury's per-object filtering and destruction order.
+     * VFGameObject.Destroy rediscovers every PhysBone, collider and contact in the upload roots
+     * for each pruned Armature Link object. This snapshots those three ordered component lists at
+     * the first prune and reuses them, keeping VRCFury's per-object filtering and destroy order.
      */
     internal sealed class ArmatureDestroyIndexModule : Module<ArmatureDestroyIndexModule> {
-
         internal override string Id => "armatureDestroyIndex";
         internal override string DisplayName => "Armature destroy index";
         internal override ModuleKind Kind => ModuleKind.Speed;
@@ -22,13 +20,6 @@ namespace FuryPlusPlus {
         internal override string Description =>
             "Snapshots dynamics components once per phase instead of re-scanning per pruned object.";
 
-        internal override void Install(Harmony harmony, VrcfuryCompat compat) {
-            ArmatureCompat.EnsureResolved();
-            ArmatureDestroyIndexPatch.Install(harmony, compat);
-        }
-    }
-
-    internal static class ArmatureDestroyIndexPatch {
         private sealed class IndexedComponent {
             internal int Order;
             internal Component Component;
@@ -38,48 +29,29 @@ namespace FuryPlusPlus {
         private sealed class Context {
             internal GameObject Avatar;
             internal List<GameObject> UploadRoots;
+            /** Per destroy category: components keyed by the instance id of their root transform. */
             internal List<Dictionary<int, List<IndexedComponent>>> CategoryIndexes;
         }
 
         [ThreadStatic] private static Context active;
 
-        private static ArmatureCompat.DestroyCategoryMembers[] categoryTargets;
-
-        internal static void Install(Harmony harmony, VrcfuryCompat compatibility) {
-            categoryTargets = ArmatureCompat.DestroyCategories;
-            if (!ArmatureCompat.ArmatureLinkAvailable
-                || ArmatureCompat.GetConstraintsMethod == null
-                || ArmatureCompat.ConstraintType == null
-                || ArmatureCompat.VfDestroy == null
-                || ArmatureCompat.VfGetUploadRoots == null
-                || ArmatureCompat.ConstraintDestroy == null
-                || categoryTargets == null || categoryTargets.Any(target => target == null)) {
-                categoryTargets = null;
-                throw new MissingMemberException("VRCFury armature destroy surface is incomplete");
+        internal override void Install(Harmony harmony, VrcfuryCompat compat) {
+            ArmatureCompat.DemandArmatureLink();
+            ReflectionUtils.Demand(ArmatureCompat.GetConstraintsMethod, "VFGameObject.GetConstraints(...)");
+            ReflectionUtils.Demand(ArmatureCompat.ConstraintDestroy, "VFConstraint.Destroy()");
+            ReflectionUtils.Demand(ArmatureCompat.VfDestroy, "VFGameObject.Destroy()");
+            ReflectionUtils.Demand(ArmatureCompat.VfGetUploadRoots, "VFGameObject.uploadRoots");
+            foreach (var category in ArmatureCompat.DestroyCategories) {
+                ReflectionUtils.Demand(category.GetRootTransform, "VRC dynamics component GetRootTransform()");
             }
 
-            harmony.Patch(
-                ArmatureCompat.ArmatureLinkApply,
-                prefix: new HarmonyMethod(typeof(ArmatureDestroyIndexPatch), nameof(Begin)),
-                finalizer: new HarmonyMethod(typeof(ArmatureDestroyIndexPatch), nameof(End))
-            );
-            harmony.Patch(
-                ArmatureCompat.VfDestroy,
-                prefix: new HarmonyMethod(typeof(ArmatureDestroyIndexPatch), nameof(Destroy))
-            );
+            harmony.Patch(ArmatureCompat.ArmatureLinkApply, prefix: Hook(nameof(Begin)), finalizer: Hook(nameof(End)));
+            harmony.Patch(ArmatureCompat.VfDestroy, prefix: Hook(nameof(Destroy)));
         }
 
         private static void Begin(object __instance) {
-            active = null;
-            if (ArmatureDestroyIndexModule.Instance?.Enabled != true) return;
-
-            try {
-                var avatar = ArmatureCompat.GetAvatar(__instance, ArmatureCompat.ArmatureLinkAvatarField);
-                if (avatar == null) return;
-                active = new Context { Avatar = avatar };
-            } catch (Exception e) {
-                Log.Warn("Destroy index fell back to VRCFury: " + e.Message);
-            }
+            active = ArmatureCompat.BeginPhase(Instance, __instance, ArmatureCompat.ArmatureLinkAvatarField,
+                "Destroy index", avatar => new Context { Avatar = avatar });
         }
 
         private static Exception End(Exception __exception) {
@@ -91,21 +63,22 @@ namespace FuryPlusPlus {
             var context = active;
             if (context == null) return true;
 
-            var targetObject = ArmatureCompat.GetGameObject(__instance);
+            var targetObject = VfGameObjectCompat.Unwrap(__instance);
             if (targetObject == null || context.Avatar == null
-                                     || !targetObject.transform.IsChildOf(context.Avatar.transform)) {
+                || !targetObject.transform.IsChildOf(context.Avatar.transform)) {
                 return true;
             }
 
             try {
-                var uploadRoots = ReadUploadRoots(__instance);
-                if (uploadRoots == null || uploadRoots.Any(root => root == null)) return true;
+                if (!(ReflectionUtils.InvokeUnwrapped(ArmatureCompat.VfGetUploadRoots, __instance, null)
+                        is IEnumerable roots)) return true;
+                var uploadRoots = roots.Cast<object>().Select(VfGameObjectCompat.Unwrap).ToList();
+                if (uploadRoots.Any(root => root == null)) return true;
 
                 if (context.UploadRoots == null) {
                     BuildIndex(context, uploadRoots);
-                } else if (!SameRoots(context.UploadRoots, uploadRoots)) {
-                    // A different upload-root set is outside the cache's exactness boundary.
-                    return true;
+                } else if (!context.UploadRoots.SequenceEqual(uploadRoots)) {
+                    return true; // A different upload-root set is outside the index's exactness boundary.
                 }
             } catch (Exception e) {
                 active = null;
@@ -113,36 +86,26 @@ namespace FuryPlusPlus {
                 return true;
             }
 
-            var target = targetObject.transform;
-            // The destroyed subtree is invariant across the three component categories.
-            var subtree = target.GetComponentsInChildren<Transform>(true);
+            // The destroyed subtree is the same for all three categories.
+            var subtree = targetObject.transform.GetComponentsInChildren<Transform>(true);
             foreach (var categoryIndex in context.CategoryIndexes) {
                 var matches = new List<IndexedComponent>();
                 foreach (var child in subtree) {
-                    if (categoryIndex.TryGetValue(child.GetInstanceID(), out var bucket)) {
-                        matches.AddRange(bucket);
-                    }
+                    if (categoryIndex.TryGetValue(child.GetInstanceID(), out var bucket)) matches.AddRange(bucket);
                 }
                 matches.Sort((left, right) => left.Order.CompareTo(right.Order));
                 foreach (var entry in matches) {
+                    // A fresh scan would no longer see destroyed components or ones that left their upload root.
                     var component = entry.Component;
-                    // A fresh GetComponentsInChildren call would no longer include destroyed
-                    // components or components that have left this upload root.
                     if (component == null || entry.UploadRoot == null
-                                          || !component.transform.IsChildOf(entry.UploadRoot.transform)) continue;
+                        || !component.transform.IsChildOf(entry.UploadRoot.transform)) continue;
                     Object.DestroyImmediate(component);
                 }
             }
 
             var constraints = ReflectionUtils.InvokeUnwrapped(
-                ArmatureCompat.GetConstraintsMethod,
-                __instance,
-                new object[] { false, true }
-            ) as IEnumerable;
-            if (constraints == null) {
-                throw new InvalidOperationException("VRCFury GetConstraints returned a non-enumerable result.");
-            }
-            foreach (var constraint in constraints) {
+                ArmatureCompat.GetConstraintsMethod, __instance, new object[] { false, true });
+            foreach (var constraint in (IEnumerable)constraints) {
                 ReflectionUtils.InvokeUnwrapped(ArmatureCompat.ConstraintDestroy, constraint, null);
             }
 
@@ -150,52 +113,23 @@ namespace FuryPlusPlus {
             return false;
         }
 
-        private static List<GameObject> ReadUploadRoots(object vfGameObject) {
-            var roots = ReflectionUtils.InvokeUnwrapped(
-                ArmatureCompat.VfGetUploadRoots, vfGameObject, null) as IEnumerable;
-            if (roots == null) return null;
-
-            var output = new List<GameObject>();
-            foreach (var root in roots) {
-                output.Add(ArmatureCompat.GetGameObject(root));
-            }
-            return output;
-        }
-
         private static void BuildIndex(Context context, List<GameObject> uploadRoots) {
-            var indexes = new List<Dictionary<int, List<IndexedComponent>>>(categoryTargets.Length);
-            foreach (var target in categoryTargets) {
-                var byComponentRoot = new Dictionary<int, List<IndexedComponent>>();
+            context.CategoryIndexes = new List<Dictionary<int, List<IndexedComponent>>>();
+            foreach (var (componentType, getRootTransform) in ArmatureCompat.DestroyCategories) {
+                var byRoot = new Dictionary<int, List<IndexedComponent>>();
                 var order = 0;
                 foreach (var uploadRoot in uploadRoots) {
-                    foreach (var component in uploadRoot.GetComponentsInChildren(target.ComponentType, true)) {
-                        if (component == null) continue;
-                        var root = ReflectionUtils.InvokeUnwrapped(
-                            target.GetRootTransform,
-                            component,
-                            null
-                        ) as Transform;
+                    foreach (var component in uploadRoot.GetComponentsInChildren(componentType, true)) {
+                        var root = ReflectionUtils.InvokeUnwrapped(getRootTransform, component, null) as Transform;
                         if (root == null) continue;
-                        byComponentRoot.GetOrAddList(root.GetInstanceID()).Add(new IndexedComponent {
-                            Order = order++,
-                            Component = component,
-                            UploadRoot = uploadRoot
+                        byRoot.GetOrAddList(root.GetInstanceID()).Add(new IndexedComponent {
+                            Order = order++, Component = component, UploadRoot = uploadRoot
                         });
                     }
                 }
-                indexes.Add(byComponentRoot);
+                context.CategoryIndexes.Add(byRoot);
             }
-
-            context.UploadRoots = new List<GameObject>(uploadRoots);
-            context.CategoryIndexes = indexes;
-        }
-
-        private static bool SameRoots(IReadOnlyList<GameObject> left, IReadOnlyList<GameObject> right) {
-            if (left.Count != right.Count) return false;
-            for (var i = 0; i < left.Count; i++) {
-                if (left[i] != right[i]) return false;
-            }
-            return true;
+            context.UploadRoots = uploadRoots;
         }
     }
 }

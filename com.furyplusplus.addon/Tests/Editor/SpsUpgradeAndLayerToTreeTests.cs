@@ -6,12 +6,9 @@ using UnityEngine;
 
 namespace FuryPlusPlus.Tests.Editor {
     /**
-     * VRCFury 1.1443.0 split SPS upgrading into SpsPlugUpgrader (which now skips covered
-     * renderers before probing their size), moved TpsConfigurer.HasDpsOrTpsMaterial to
-     * TpsUtils, and rewrote LayerToTreeService's two-state conversion without the old
-     * Optimize(condition, on, off) step. These run against the installed VRCFury and are
-     * ignored when it is older than 1.1443.0. VRCFury 1.1459.0 also gave
-     * VFClip.GetAllCurves an optional filter parameter.
+     * The SPS and LayerToTree surfaces of VRCFury 1.1443.0+ (SpsPlugUpgrader, TpsUtils,
+     * Make0LengthClipForState) and GetAllCurves' optional filter (1.1459.0+). Runs against the
+     * installed VRCFury; ignored when it is older.
      */
     public class SpsUpgradeAndLayerToTreeTests {
         private const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static |
@@ -35,17 +32,10 @@ namespace FuryPlusPlus.Tests.Editor {
         }
 
         [Test]
-        public void CoveredRendererSkipIsSupersededByVrcfury() {
-            var module = ModuleRegistry.All.OfType<SpsCoveredRendererModule>().Single();
-            Assert.IsTrue(module.Superseded.HasValue);
-            Assert.AreEqual("1.1443.0", module.Superseded.Value.Version);
-        }
-
-        [Test]
         public void SpsPlugUpgraderChecksCoverageBeforeSizing() {
             RequireSps3();
-            // The superseded module is only safe while VRCFury itself rejects covered
-            // renderers before GetAutoWorldSize; if Discover disappears, revisit it.
+            // Fury++ dropped its covered-renderer skip because VRCFury rejects covered
+            // renderers before GetAutoWorldSize; if Discover disappears, revisit that.
             var discover = ReflectionUtils.FindType("VF.Builder.Haptics.SpsPlugUpgrader")
                 .GetMethod("Discover", Any);
             Assert.NotNull(discover, "SpsPlugUpgrader.Discover()");
@@ -71,7 +61,6 @@ namespace FuryPlusPlus.Tests.Editor {
         public void RestOnlySideIsKeptWhenTheOtherStateHasNoMotion() {
             RequireSps3();
             ToggleTreeCompat.DemandCore();
-            ReflectionUtils.Demand(ToggleTreeCompat.StateMotion, "VFState.motion");
             var layer = NewLayer();
             var off = NewState(layer, "Off");
             var on = NewState(layer, "On");
@@ -89,7 +78,6 @@ namespace FuryPlusPlus.Tests.Editor {
         public void SingleStateLayersAreLeftAlone() {
             RequireSps3();
             ToggleTreeCompat.DemandCore();
-            ReflectionUtils.Demand(ToggleTreeCompat.StateMotion, "VFState.motion");
             var layer = NewLayer();
             var only = NewState(layer, "Only");
             SetMotion(only, ToggleTreeCompat.NewEmptyClip("only"));
@@ -98,7 +86,6 @@ namespace FuryPlusPlus.Tests.Editor {
 
         [Test]
         public void ClipCurvesResolveWithOrWithoutTheFilterParameter() {
-            // VRCFury 1.1459.0 changed GetAllCurves() to GetAllCurves(filter = null).
             ClipCurveCompat.DemandCore();
             var parameters = ClipCurveCompat.ClipGetAllCurves.GetParameters();
             Assert.LessOrEqual(parameters.Length, 1);
@@ -111,8 +98,7 @@ namespace FuryPlusPlus.Tests.Editor {
 
         [Test]
         public void ClipIteratorResolvesTheInheritedFrom() {
-            // Since VRCFury 1.1443.0 AnimatorIterator.Clips inherits From(VFMotion) from
-            // MotionIterator<VFClip>. The fade and separate-local toggles depend on it.
+            // AnimatorIterator.Clips inherits From(VFMotion); the toggle conversions depend on it.
             RequireSps3();
             ToggleTreeCompat.EnsureResolved();
             ReflectionUtils.Demand(ToggleTreeCompat.ClipsFromMotion, "AnimatorIterator.Clips.From(VFMotion)");

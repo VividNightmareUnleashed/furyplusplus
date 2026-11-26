@@ -89,6 +89,30 @@ namespace FuryPlusPlus.Tests.Editor {
             Assert.That(error, Does.Contain("invalid blueprint ID"));
         }
 
+        [Test]
+        public void StockDesktopUploadFailsAMobileBuildThatChangesSync() {
+            const string blueprintId = "avtr_test";
+            File.WriteAllText(Path.Combine(vrcfuryDirectory, blueprintId + ".json"), "{\"parameters\":[]}");
+
+            var verified = FppSidecar.VerifyMobileDecision(blueprintId, new[] { "Unused" }, out var error);
+
+            Assert.That(verified, Is.False);
+            Assert.That(error, Does.Contain("uploaded without FuryPlusPlus").And.Contain("Unused"));
+        }
+
+        [Test]
+        public void StockDesktopUploadAllowsAMobileBuildThatChangesNothing() {
+            const string blueprintId = "avtr_test";
+            File.WriteAllText(Path.Combine(vrcfuryDirectory, blueprintId + ".json"), "{\"parameters\":[]}");
+
+            Assert.That(FppSidecar.VerifyMobileDecision(blueprintId, Array.Empty<string>(), out _), Is.True);
+        }
+
+        [Test]
+        public void NoDesktopUploadOnThisComputerAllowsTheMobileBuild() {
+            Assert.That(FppSidecar.VerifyMobileDecision("avtr_test", new[] { "Unused" }, out _), Is.True);
+        }
+
         private void WriteValidFppSidecar(string blueprintId) {
             File.WriteAllText(
                 Path.Combine(fppDirectory, blueprintId + ".json"),

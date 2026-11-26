@@ -71,11 +71,6 @@ namespace FuryPlusPlus {
                 "VF.Model.Feature.DirectTreeOptimizer");
         }
 
-        internal static void DemandParameterPasses() {
-            EnsureResolved();
-            ReflectionUtils.Demand(vrcfuryTestType, "VF.Model.VRCFuryTest");
-        }
-
         internal static void DemandVrcfuryTestMarker() {
             EnsureResolved();
             ReflectionUtils.Demand(vrcfuryTestType, "VF.Model.VRCFuryTest");

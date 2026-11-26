@@ -1,14 +1,14 @@
-using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
 using VRC.SDK3.Avatars.Components;
 
 namespace FuryPlusPlus.Tests.Editor {
     /**
-     * VRCFury 1.1435.0 appended `bool forceClone = false` to RendererExtensions.GetMutableMesh
-     * and ObjectExtensions.Clone<T>. Lookups must accept the old and new shapes, and calls
-     * must pass the declared default so behavior matches VRCFury's own call sites.
+     * VRCFury 1.1435.0 appended `bool forceClone = false` to GetMutableMesh. Lookups must accept
+     * both shapes, and calls must pass the declared default, as VRCFury's own call sites do.
      */
     public class TrailingOptionalParameterTests {
         private static class OldShape {
@@ -82,34 +82,32 @@ namespace FuryPlusPlus.Tests.Editor {
             body.transform.SetParent(root.transform);
             var skin = body.AddComponent<SkinnedMeshRenderer>();
             avatar.enableFaceTracking = true;
-            avatar.faceTrackingMeshes = new System.Collections.Generic.List<SkinnedMeshRenderer> { skin };
-            avatar.faceTrackingBlendshapesSetList =
-                new System.Collections.Generic.List<VRCAvatarDescriptor.FaceTrackingBlendshapesSet> {
-                    null,
-                    new VRCAvatarDescriptor.FaceTrackingBlendshapesSet {
-                        faceTrackingBlendshapeNames = new[] { "JawOpen", "", null },
-                        visemeBlendshapeNames = new[] { "vrc.v_aa" },
-                    },
-                };
-            avatar.faceTrackingParameterBehaviors =
-                new System.Collections.Generic.List<VRCAvatarDescriptor.FaceTrackingParameterBehavior> {
-                    new VRCAvatarDescriptor.FaceTrackingParameterBehavior {
-                        targetMode = VRCAvatarDescriptor.ParameterBehaviorTargetMode.ApplyToBlendshape,
-                        targetBlendshapeName = "TongueOut",
-                    },
-                    new VRCAvatarDescriptor.FaceTrackingParameterBehavior {
-                        targetMode = VRCAvatarDescriptor.ParameterBehaviorTargetMode.LimitBlendshapeMax,
-                        targetBlendshapeName = "CheekPuff",
-                    },
-                    new VRCAvatarDescriptor.FaceTrackingParameterBehavior {
-                        targetMode = VRCAvatarDescriptor.ParameterBehaviorTargetMode.LimitBlendshapeMin,
-                        targetBlendshapeName = "MouthClosed",
-                    },
-                    new VRCAvatarDescriptor.FaceTrackingParameterBehavior {
-                        targetMode = VRCAvatarDescriptor.ParameterBehaviorTargetMode.ForwardToAnimator,
-                        targetBlendshapeName = "NotABlendshapeTarget",
-                    },
-                };
+            avatar.faceTrackingMeshes = new List<SkinnedMeshRenderer> { skin };
+            avatar.faceTrackingBlendshapesSetList = new List<VRCAvatarDescriptor.FaceTrackingBlendshapesSet> {
+                null,
+                new VRCAvatarDescriptor.FaceTrackingBlendshapesSet {
+                    faceTrackingBlendshapeNames = new[] { "JawOpen", "", null },
+                    visemeBlendshapeNames = new[] { "vrc.v_aa" },
+                },
+            };
+            avatar.faceTrackingParameterBehaviors = new List<VRCAvatarDescriptor.FaceTrackingParameterBehavior> {
+                new VRCAvatarDescriptor.FaceTrackingParameterBehavior {
+                    targetMode = VRCAvatarDescriptor.ParameterBehaviorTargetMode.ApplyToBlendshape,
+                    targetBlendshapeName = "TongueOut",
+                },
+                new VRCAvatarDescriptor.FaceTrackingParameterBehavior {
+                    targetMode = VRCAvatarDescriptor.ParameterBehaviorTargetMode.LimitBlendshapeMax,
+                    targetBlendshapeName = "CheekPuff",
+                },
+                new VRCAvatarDescriptor.FaceTrackingParameterBehavior {
+                    targetMode = VRCAvatarDescriptor.ParameterBehaviorTargetMode.LimitBlendshapeMin,
+                    targetBlendshapeName = "MouthClosed",
+                },
+                new VRCAvatarDescriptor.FaceTrackingParameterBehavior {
+                    targetMode = VRCAvatarDescriptor.ParameterBehaviorTargetMode.ForwardToAnimator,
+                    targetBlendshapeName = "NotABlendshapeTarget",
+                },
+            };
             return (skin, avatar);
         }
 
@@ -137,10 +135,8 @@ namespace FuryPlusPlus.Tests.Editor {
             var builder = ReflectionUtils.FindType("VF.Feature.BlendshapeOptimizerBuilder");
             if (builder == null) Assert.Ignore("VRCFury not installed.");
             BlendshapeOptimizerCompat.EnsureResolved();
-            var stockHasIt = builder.GetMethods(System.Reflection.BindingFlags.Instance
-                                                | System.Reflection.BindingFlags.Static
-                                                | System.Reflection.BindingFlags.NonPublic
-                                                | System.Reflection.BindingFlags.Public)
+            var stockHasIt = builder.GetMethods(BindingFlags.Instance | BindingFlags.Static
+                                                | BindingFlags.NonPublic | BindingFlags.Public)
                 .Any(method => method.Name == "GetFaceTrackingBlendshapeNames");
             Assert.AreEqual(stockHasIt, BlendshapeOptimizerCompat.StockKeepsFaceTrackingBlendshapes);
         }

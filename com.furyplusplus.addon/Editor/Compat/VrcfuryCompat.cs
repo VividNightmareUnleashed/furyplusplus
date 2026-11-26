@@ -1,111 +1,95 @@
 using System;
 using System.Linq;
 using System.Reflection;
-using UnityEditor.PackageManager;
 
 namespace FuryPlusPlus {
     /**
-     * The per-domain-load VRCFury compatibility gate. Holds the always-resolved profiling
-     * members (usable on any VRCFury version) and answers tier checks. Per-subsystem member
-     * lookups live in lazy area holders (ArmatureCompat, ...), resolved on first module use.
+     * The installed VRCFury, resolved once per script domain: its version, whether that version
+     * is blocked, and the four profiling members every VRCFury release has had. Per-area members
+     * live in lazy holders (ArmatureCompat, ...) that resolve on first module use.
      */
     internal sealed class VrcfuryCompat {
         internal const string AvatarsEditorAssemblyName = "VRCFury-Editor-Avatars";
+        private const BindingFlags InstanceFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
         internal string PackageVersion { get; private set; }
         internal Guid ModuleVersionId { get; private set; }
         internal Assembly AvatarsEditorAssembly { get; private set; }
 
-        // Profiling tier members — resolvable on any supported VRCFury version.
         internal MethodInfo RunMain { get; private set; }
         internal MethodInfo ActionCall { get; private set; }
         internal MethodInfo ActionGetName { get; private set; }
         internal MethodInfo ActionGetService { get; private set; }
 
-        internal bool IsApproved { get; private set; }
+        /** Why optimizations are off for this VRCFury version, or null when they may run. */
+        internal string BlockReason { get; private set; }
 
-        internal bool Satisfies(CompatTier tier) {
-            switch (tier) {
-                case CompatTier.Profiling:
-                    return true; // TryCreate fails outright when profiling members are missing.
-                case CompatTier.PublicSdk:
-                    return true;
-                case CompatTier.ExactVersion:
-                    return IsApproved;
-                default:
-                    return false;
-            }
-        }
+        /** Cosmetic modules never change output, so they run even on a blocked version. */
+        internal bool Allows(Module module) => BlockReason == null || module.Kind == ModuleKind.Cosmetic;
+
+        /** True when VRCFury is newer than the release this Fury++ was validated against. */
+        internal bool IsNewerThanTested =>
+            Versions.TryParse(PackageVersion, out var installed) && installed > Version.Parse(Versions.TestedVrcfury);
 
         internal static Assembly FindAvatarsAssembly() {
             return AppDomain.CurrentDomain.GetAssemblies()
                 .FirstOrDefault(a => a.GetName().Name == AvatarsEditorAssemblyName);
         }
 
-        /** Version of the installed VRCFury package, or null when it is not loaded at all. */
+        /** Version of the installed VRCFury package, or null when VRCFury is not loaded. */
         internal static string LoadedPackageVersion() {
-            var avatarsAssembly = FindAvatarsAssembly();
-            if (avatarsAssembly == null) return null;
-            return PackageInfo.FindForAssembly(avatarsAssembly)?.version ?? "unknown";
+            var assembly = FindAvatarsAssembly();
+            return assembly == null ? null : Versions.PackageVersion(assembly);
+        }
+
+        internal static string BlockReasonFor(string vrcfuryVersion, Blocklist blocklist) {
+            if (Versions.TryParse(vrcfuryVersion, out var installed)
+                && installed < Version.Parse(Versions.MinimumVrcfury)) {
+                return $"Fury++ needs VRCFury {Versions.MinimumVrcfury} or newer.";
+            }
+            return blocklist.ReasonFor(Versions.FuryPlusPlus, vrcfuryVersion);
         }
 
         internal static bool TryCreate(out VrcfuryCompat compat, out string error) {
             compat = null;
             error = null;
-
             try {
-                var output = new VrcfuryCompat();
-                var avatarsAssembly = FindAvatarsAssembly();
-                if (avatarsAssembly == null) {
+                var assembly = FindAvatarsAssembly();
+                if (assembly == null) {
                     error = AvatarsEditorAssemblyName + " is not loaded";
                     return false;
                 }
 
-                output.AvatarsEditorAssembly = avatarsAssembly;
-                output.PackageVersion = PackageInfo.FindForAssembly(avatarsAssembly)?.version ?? "unknown";
-                output.ModuleVersionId = avatarsAssembly.ManifestModule.ModuleVersionId;
-                output.IsApproved = CompatibilityApprovals.IsApproved(PackageIdentity.Version, output.PackageVersion);
-
-                var builderType = avatarsAssembly.GetType("VF.Builder.VRCFuryBuilder", false);
-                output.RunMain = ReflectionUtils.FindUniqueMethod(
-                    builderType,
-                    "RunMain",
-                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
-                    method => method.ReturnType == typeof(void) && method.GetParameters().Length == 1
-                );
-
-                var actionType = avatarsAssembly.GetType("VF.Feature.Base.FeatureBuilderAction", false);
-                output.ActionCall = ReflectionUtils.FindUniqueMethod(
-                    actionType,
-                    "Call",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    method => method.ReturnType == typeof(void) && method.GetParameters().Length == 0
-                );
-                output.ActionGetName = ReflectionUtils.FindUniqueMethod(
-                    actionType,
-                    "GetName",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    method => method.ReturnType == typeof(string) && method.GetParameters().Length == 0
-                );
-                output.ActionGetService = ReflectionUtils.FindUniqueMethod(
-                    actionType,
-                    "GetService",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    method => method.ReturnType == typeof(object) && method.GetParameters().Length == 0
-                );
-
+                var builderType = assembly.GetType("VF.Builder.VRCFuryBuilder", false);
+                var actionType = assembly.GetType("VF.Feature.Base.FeatureBuilderAction", false);
+                var output = new VrcfuryCompat {
+                    AvatarsEditorAssembly = assembly,
+                    PackageVersion = Versions.PackageVersion(assembly),
+                    ModuleVersionId = assembly.ManifestModule.ModuleVersionId,
+                    RunMain = ReflectionUtils.FindUniqueMethod(builderType, "RunMain",
+                        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+                        m => m.ReturnType == typeof(void) && m.GetParameters().Length == 1),
+                    ActionCall = FindNoArgInstanceMethod(actionType, "Call", typeof(void)),
+                    ActionGetName = FindNoArgInstanceMethod(actionType, "GetName", typeof(string)),
+                    ActionGetService = FindNoArgInstanceMethod(actionType, "GetService", typeof(object)),
+                };
                 if (output.RunMain == null || output.ActionCall == null
-                                           || output.ActionGetName == null || output.ActionGetService == null) {
+                    || output.ActionGetName == null || output.ActionGetService == null) {
                     error = "VRCFury profiling targets did not match their expected signatures";
                     return false;
                 }
-
+                output.BlockReason = BlockReasonFor(output.PackageVersion, Blocklist.Cached);
                 compat = output;
                 return true;
             } catch (Exception e) {
                 error = e.GetType().Name + ": " + e.Message;
                 return false;
             }
+        }
+
+        private static MethodInfo FindNoArgInstanceMethod(Type type, string name, Type returnType) {
+            return ReflectionUtils.FindUniqueMethod(type, name, InstanceFlags,
+                m => m.ReturnType == returnType && m.GetParameters().Length == 0);
         }
     }
 }

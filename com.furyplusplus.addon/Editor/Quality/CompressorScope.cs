@@ -7,26 +7,18 @@ using VRC.SDK3.Avatars.ScriptableObjects;
 
 namespace FuryPlusPlus {
     /**
-     * Shared runtime for the compressor modules. One prefix/finalizer pair on
-     * ParameterCompressorService.Apply latches every module's kill switch and option list
-     * for the run (EditorPrefs at phase boundaries only); one postfix on
-     * OptimizationDecision.GetBatches applies the geometry changes:
+     * Shared runtime for the compressor modules. A prefix/finalizer pair on
+     * ParameterCompressorService.Apply latches each module's switch and list for the run;
+     * a postfix on OptimizationDecision.GetBatches rewrites the batch geometry:
+     *  1. sub-8-bit pairs: each pair's partner rides its representative's int lane, so it
+     *     leaves the number stream;
+     *  2. lane packing: trailing bools move into the idle int slots of the trailing batches,
+     *     shrinking the batch count (and with it sync time and the index bit count).
      *
-     *  1. sub-8-bit pair removal: the second float of each configured pair rides its
-     *     representative's int lane, so it leaves the number stream entirely;
-     *  2. trailing-bool lane packing: when there are more bool batches than number
-     *     batches, the trailing bools move into the idle int-lane slots of the trailing
-     *     batches (drivers copy bools into int slots losslessly), shrinking the batch
-     *     count — which shrinks sync time and, transitively, the index bit count.
-     *
-     * Both transforms are pure functions of (compress order, numberSlots, boolSlots,
-     * configured lists), which is exactly the tuple VRCFury's own mobile alignment file
-     * replays — so a desktop and mobile build with the same FuryPlusPlus inputs derive the
-     * same wire layout. The FppSidecar hard-fails mobile builds whose inputs differ.
-     *
-     * Every batch-geometry consumer (GetFinalCost→GetIndexBitCount, GetBatchCount,
-     * BuildLayer, sync-time estimates) flows through GetBatches, so cost accounting stays
-     * self-consistent automatically.
+     * Both are pure functions of (compress order, numberSlots, boolSlots, configured lists),
+     * the tuple VRCFury's mobile alignment replays, so desktop and mobile derive the same
+     * layout; FppSidecar fails mobile builds whose inputs differ. Every batch-geometry
+     * consumer (cost, batch count, BuildLayer) goes through GetBatches, so costs stay consistent.
      */
     internal static class CompressorScope {
         private static bool installed;
@@ -39,7 +31,7 @@ namespace FuryPlusPlus {
         internal static List<Regex> Sub8Globs = new List<Regex>();
         internal static List<Regex> EligibilityGlobs = new List<Regex>();
 
-        // Stats for the last Apply run (logged once from the finalizer).
+        // The current Apply run, logged once from the finalizer.
         internal static int LastMovedBools;
         internal static int LastStockBatches;
         internal static int LastPackedBatches;
@@ -48,17 +40,26 @@ namespace FuryPlusPlus {
         internal static string LastSolverImprovement;
         internal static int LastSolverBatches;
 
+        // The last run that changed something, for the profiler report and settings chips.
         internal static string LanePackingStats;
         internal static string Sub8Stats;
         internal static string SolverStats;
         internal static string EligibilityStats;
-
-        // Typed last-bake numbers behind the stats strings, for the settings-window chips.
         internal static int ReportedSub8Pairs;
         internal static int ReportedEligibilityAdded;
         internal static int ReportedStockBatches;
         internal static int ReportedPackedBatches;
         internal static int ReportedSolverBatches;
+
+        private static IList<VRCExpressionParameters.Parameter> lastPairsKey;
+        private static List<(VRCExpressionParameters.Parameter, VRCExpressionParameters.Parameter)> lastPairs;
+
+        /** Called when a VRCFury build starts; the Last* fields reset per Apply run already. */
+        internal static void ResetStats() {
+            LanePackingStats = Sub8Stats = SolverStats = EligibilityStats = null;
+            ReportedSub8Pairs = ReportedEligibilityAdded = ReportedStockBatches = ReportedPackedBatches =
+                ReportedSolverBatches = 0;
+        }
 
         /** Bootstrap removed every patch (mid-session re-init); require a fresh install. */
         internal static void NotifyUnpatched() {
@@ -78,45 +79,41 @@ namespace FuryPlusPlus {
                 postfix: new HarmonyMethod(typeof(CompressorScope), nameof(BatchesPostfix))
             );
             if (CompressorCompat.LayerBuildLayer != null) {
-                // The solver's grid stamps packing stats thousands of times; reset just
-                // before the real layer build so the logged numbers describe the final
-                // geometry, not a mid-search candidate.
                 harmony.Patch(
                     CompressorCompat.LayerBuildLayer,
-                    prefix: new HarmonyMethod(typeof(CompressorScope), nameof(BuildLayerPrefix))
+                    prefix: new HarmonyMethod(typeof(CompressorScope), nameof(ResetGeometryStats))
                 );
             }
             installed = true;
         }
 
-        private static void BuildLayerPrefix() {
+        /**
+         * The solver's grid stamps geometry stats thousands of times; the BuildLayer prefix
+         * resets them so the logged numbers describe the final geometry.
+         */
+        private static void ResetGeometryStats() {
             LastMovedBools = 0;
             LastStockBatches = 0;
             LastPackedBatches = 0;
             LastSub8Pairs = 0;
+        }
+
+        private static List<Regex> ListGlobs(Module module, ModuleListOption option) {
+            return ModuleRegistry.IsOn(module)
+                ? Globs.Parse(Settings.GetListOption(module, option))
+                : new List<Regex>();
         }
 
         private static void ApplyPrefix() {
             lastPairsKey = null;
             lastPairs = null;
             LanePackingActive = ModuleRegistry.IsOn(CompressorLanePackingModule.Instance);
-            Sub8Active = ModuleRegistry.IsOn(CompressorSub8Module.Instance);
-            Sub8Globs = Sub8Active
-                ? Globs.Parse(Settings.GetListOption(
-                    CompressorSub8Module.Instance, CompressorSub8Module.PrecisionList))
-                : new List<Regex>();
-            if (Sub8Globs.Count == 0) Sub8Active = false;
+            Sub8Globs = ListGlobs(CompressorSub8Module.Instance, CompressorSub8Module.PrecisionList);
+            Sub8Active = Sub8Globs.Count > 0;
             SolverActive = ModuleRegistry.IsOn(CompressorSolverModule.Instance);
-            EligibilityActive = ModuleRegistry.IsOn(CompressorEligibilityModule.Instance);
-            EligibilityGlobs = EligibilityActive
-                ? Globs.Parse(Settings.GetListOption(
-                    CompressorEligibilityModule.Instance, CompressorEligibilityModule.ExtraList))
-                : new List<Regex>();
-            if (EligibilityGlobs.Count == 0) EligibilityActive = false;
-            LastMovedBools = 0;
-            LastStockBatches = 0;
-            LastPackedBatches = 0;
-            LastSub8Pairs = 0;
+            EligibilityGlobs = ListGlobs(CompressorEligibilityModule.Instance, CompressorEligibilityModule.ExtraList);
+            EligibilityActive = EligibilityGlobs.Count > 0;
+            ResetGeometryStats();
             LastEligibilityAdded = 0;
             LastSolverImprovement = null;
             LastSolverBatches = 0;
@@ -169,40 +166,31 @@ namespace FuryPlusPlus {
                 var changed = false;
 
                 if (Sub8Active) {
-                    var compress = (IList<VRCExpressionParameters.Parameter>)
-                        CompressorCompat.DecisionCompress.GetValue(__instance);
-                    var pairs = ComputeSub8Pairs(compress);
+                    var pairs = ComputeSub8Pairs(
+                        (IList<VRCExpressionParameters.Parameter>)CompressorCompat.DecisionCompress.GetValue(__instance));
                     if (pairs.Count > 0) {
-                        var partners = new HashSet<VRCExpressionParameters.Parameter>(
-                            pairs.Select(pair => pair.Partner));
-                        var removed = numbers.RemoveAll(partners.Contains);
-                        if (removed > 0) changed = true;
+                        var partners = new HashSet<VRCExpressionParameters.Parameter>(pairs.Select(pair => pair.Partner));
+                        changed = numbers.RemoveAll(partners.Contains) > 0;
                         LastSub8Pairs = pairs.Count;
                     }
                 }
 
                 if (LanePackingActive && numberSlots > 0 && bools.Count > 0) {
-                    var numberBatchCount = numbers.Count == 0
-                        ? 0
-                        : (numbers.Count + numberSlots - 1) / numberSlots;
-                    var boolBatchCount = boolSlots == 0
-                        ? int.MaxValue
-                        : (bools.Count + boolSlots - 1) / boolSlots;
+                    var numberBatchCount = (numbers.Count + numberSlots - 1) / numberSlots;
+                    var boolBatchCount = boolSlots == 0 ? int.MaxValue : (bools.Count + boolSlots - 1) / boolSlots;
                     if (boolBatchCount > numberBatchCount) {
-                        var stockBatchCount = Math.Max(numberBatchCount, boolBatchCount);
-                        // Smallest batch count whose bool lanes + idle int slots hold every bool.
+                        // Smallest batch count whose bool lanes plus idle int slots hold every bool.
                         var target = Math.Max(1, numberBatchCount);
-                        while ((long)target * boolSlots + ((long)target * numberSlots - numbers.Count)
-                               < bools.Count) {
+                        while ((long)target * boolSlots + ((long)target * numberSlots - numbers.Count) < bools.Count) {
                             target++;
                         }
-                        if (target < stockBatchCount) {
+                        if (target < boolBatchCount) {
                             var keepInBoolLanes = Math.Min(bools.Count, target * boolSlots);
                             var overflow = bools.Skip(keepInBoolLanes).ToList();
                             bools = bools.Take(keepInBoolLanes).ToList();
                             numbers.AddRange(overflow);
                             LastMovedBools = overflow.Count;
-                            LastStockBatches = stockBatchCount;
+                            LastStockBatches = boolBatchCount;
                             LastPackedBatches = target;
                             changed = true;
                         }
@@ -228,23 +216,18 @@ namespace FuryPlusPlus {
             target.Clear();
             if (chunkSize <= 0) return;
             for (var start = 0; start < items.Count; start += chunkSize) {
-                target.Add(items.Skip(start).Take(chunkSize).ToList());
+                target.Add(items.GetRange(start, Math.Min(chunkSize, items.Count - start)));
             }
         }
 
         /**
-         * The configured float params that share int lanes, paired consecutively in
-         * compress-list order (an odd leftover stays on the stock full-precision path).
-         * Pure function of the decision's compress list + the configured globs, so desktop
-         * and mobile (which replays the desktop compress list) derive identical pairs.
+         * The listed floats that share int lanes, paired consecutively in compress order (an
+         * odd leftover keeps the stock path). Only standard 8-bit signed floats: the 4-bit
+         * plateaus span that range. Cached by compress-list reference because the solver's
+         * grid calls GetBatches thousands of times on one decision.
          */
-        private static IList<VRCExpressionParameters.Parameter> lastPairsKey;
-        private static List<(VRCExpressionParameters.Parameter, VRCExpressionParameters.Parameter)> lastPairs;
-
         internal static List<(VRCExpressionParameters.Parameter Rep, VRCExpressionParameters.Parameter Partner)>
             ComputeSub8Pairs(IList<VRCExpressionParameters.Parameter> compress) {
-            // The solver's slot-count grid calls GetBatches thousands of times on the same
-            // decision; cache by compress-list reference so the glob matching runs once.
             if (ReferenceEquals(compress, lastPairsKey) && lastPairs != null) return lastPairs;
             var result = new List<(VRCExpressionParameters.Parameter, VRCExpressionParameters.Parameter)>();
             lastPairsKey = compress;
@@ -253,9 +236,6 @@ namespace FuryPlusPlus {
             var matching = compress
                 .Where(parameter => parameter != null
                                     && parameter.valueType == VRCExpressionParameters.ValueType.Float
-                                    // The 4-bit plateaus span the standard signed 8-bit range.
-                                    // VRCFury after 1.1470.0 also compresses custom-width and
-                                    // unsigned floats; those keep the stock path.
                                     && ParameterEncoding.IsStandard(parameter)
                                     && !string.IsNullOrEmpty(parameter.name)
                                     && Sub8Globs.Any(glob => glob.IsMatch(parameter.name)))

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using UnityEditor;
@@ -8,11 +7,9 @@ using Object = UnityEngine.Object;
 
 namespace FuryPlusPlus {
     /**
-     * The clip-content serialization ClipDedupPass keys on: two clips count as identical
-     * only when everything appended here matches. Callers keep their own curve sources and
-     * preambles and append entries through here; coverage is deliberately broad (settings,
-     * frame rate, wrap modes, bounds, events, every keyframe facet), so a facet added here
-     * tightens every consumer at once rather than letting two of them disagree.
+     * The clip-content serialization ClipDedupPass keys on: two clips count as identical only
+     * when everything appended here matches (settings, frame rate, wrap modes, bounds, events,
+     * every keyframe facet). Free text is JSON-quoted so it cannot alias across separators.
      */
     internal static class ClipContentKey {
         /** Clip-level facts (settings, frame rate, wrap mode, bounds, events). */
@@ -21,11 +18,16 @@ namespace FuryPlusPlus {
                 .Append(Float(clip.frameRate)).Append('|')
                 .Append(clip.legacy).Append('|')
                 .Append(clip.wrapMode).Append('|');
-            AppendBounds(builder, clip.localBounds);
+            var bounds = clip.localBounds;
+            builder.Append(Float(bounds.center.x)).Append(',')
+                .Append(Float(bounds.center.y)).Append(',')
+                .Append(Float(bounds.center.z)).Append('|')
+                .Append(Float(bounds.extents.x)).Append(',')
+                .Append(Float(bounds.extents.y)).Append(',')
+                .Append(Float(bounds.extents.z)).AppendLine();
 
             foreach (var (name, value) in AnimationClipCompat.SettingsOf(clip)) {
-                builder.Append("setting|").Append(name).Append('|')
-                    .Append(Value(value)).AppendLine();
+                builder.Append("setting|").Append(name).Append('|').Append(Value(value)).AppendLine();
             }
 
             foreach (var animationEvent in AnimationUtility.GetAnimationEvents(clip)) {
@@ -40,9 +42,8 @@ namespace FuryPlusPlus {
         }
 
         /**
-         * One (binding, FloatOrObjectCurve) entry. False = the entry cannot be hashed
-         * faithfully (null curve/keys) — the caller must treat the whole clip as
-         * un-dedupable rather than guess.
+         * One (binding, FloatOrObjectCurve) entry. False = it cannot be hashed faithfully (null
+         * curve or keys); the caller must then leave the whole clip out rather than guess.
          */
         internal static bool TryAppendCurve(StringBuilder builder, EditorCurveBinding binding, object curve) {
             if (curve == null) return false;
@@ -79,12 +80,8 @@ namespace FuryPlusPlus {
             return true;
         }
 
-        /** Deterministic entry order shared by every key builder. */
-        internal static void SortByBinding<T>(List<T> entries, Func<T, EditorCurveBinding> bindingOf) {
-            entries.Sort((a, b) => Compare(bindingOf(a), bindingOf(b)));
-        }
-
-        private static int Compare(EditorCurveBinding a, EditorCurveBinding b) {
+        /** Deterministic entry order for the curve entries of one key. */
+        internal static int Compare(EditorCurveBinding a, EditorCurveBinding b) {
             var result = string.CompareOrdinal(a.path, b.path);
             if (result != 0) return result;
             result = string.CompareOrdinal(a.type?.AssemblyQualifiedName, b.type?.AssemblyQualifiedName);
@@ -96,20 +93,14 @@ namespace FuryPlusPlus {
             return a.isDiscreteCurve.CompareTo(b.isDiscreteCurve);
         }
 
-        private static string Float(float value) {
-            return value.ToString("R", CultureInfo.InvariantCulture);
-        }
+        internal static string Float(float value) => value.ToString("R", CultureInfo.InvariantCulture);
 
-        private static string Text(string value) {
-            return Newtonsoft.Json.JsonConvert.ToString(value);
-        }
+        private static string Text(string value) => Newtonsoft.Json.JsonConvert.ToString(value);
 
         private static string Value(object value) {
             if (value == null) return "<null>";
             if (value is Object unityObject) return ObjectId(unityObject);
-            if (value is IFormattable formatted) {
-                return formatted.ToString(null, CultureInfo.InvariantCulture);
-            }
+            if (value is IFormattable formatted) return formatted.ToString(null, CultureInfo.InvariantCulture);
             return value.ToString();
         }
 
@@ -120,15 +111,6 @@ namespace FuryPlusPlus {
                 return guid + ":" + localId;
             }
             return "instance:" + value.GetInstanceID();
-        }
-
-        private static void AppendBounds(StringBuilder builder, Bounds bounds) {
-            builder.Append(Float(bounds.center.x)).Append(',')
-                .Append(Float(bounds.center.y)).Append(',')
-                .Append(Float(bounds.center.z)).Append('|')
-                .Append(Float(bounds.extents.x)).Append(',')
-                .Append(Float(bounds.extents.y)).Append(',')
-                .Append(Float(bounds.extents.z)).AppendLine();
         }
     }
 }
