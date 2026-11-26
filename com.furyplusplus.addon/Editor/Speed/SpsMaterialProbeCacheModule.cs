@@ -14,11 +14,12 @@ namespace FuryPlusPlus {
      */
     internal sealed class SpsMaterialProbeCacheModule : Module<SpsMaterialProbeCacheModule> {
         internal override string Id => "spsMaterialProbeCache";
-        internal override string DisplayName => "SPS material probe cache";
+        internal override string DisplayName => "Cache SPS material checks";
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "SPS";
         internal override string Description =>
-            "Caches DPS/TPS material probe results for clean persistent materials across bakes.";
+            "Remembers DPS/TPS material check results across bakes for unchanged materials saved " +
+            "in the project.";
 
         private const string MapPrefKey = "com.furyplusplus.spsProbe.map.v2";
         /** About one signature per renderer per avatar state; keeps the stored map under ~20 KB. */

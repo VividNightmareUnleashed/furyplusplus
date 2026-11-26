@@ -14,15 +14,16 @@ namespace FuryPlusPlus {
      */
     internal sealed class StripUnusedParamsModule : Module<StripUnusedParamsModule> {
         internal static readonly ModuleOption KeepDynamicsParams = new ModuleOption(
-            "keepDynamicsParams", "Keep PhysBone/Contact/Raycast parameters synced", false,
-            "By default unread dynamics outputs are un-synced too (VRCFury's own guidance). " +
-            "Enable if an external system relies on receiving them remotely.");
+            "keepDynamicsParams", "Keep PhysBone, Contact and Raycast parameters synced", false,
+            "By default, dynamics outputs that nothing reads are un-synced too, as VRCFury " +
+            "recommends. Turn this on if something outside the avatar needs them on remote " +
+            "clients.");
 
         /** Shared with the Int-narrowing pass. */
         internal static readonly ModuleListOption KeepList = new ModuleListOption(
-            "keepList", "Keep-list (never strip/narrow)",
-            "Semicolon-separated wildcard patterns of parameters to never strip or narrow, " +
-            "e.g. \"FT/*;OSCm/*\".");
+            "keepList", "Keep-list (never strip or narrow)",
+            "Wildcard patterns separated by semicolons, for parameters to never strip or narrow. " +
+            "Example: FT/*;OSCm/*");
 
         private static readonly ModuleOption[] AllOptions = { KeepDynamicsParams };
         private static readonly ModuleListOption[] AllListOptions = { KeepList };
@@ -32,8 +33,8 @@ namespace FuryPlusPlus {
         internal override ModuleKind Kind => ModuleKind.Pass;
         internal override string SettingsGroup => "Synced parameters";
         internal override string Description =>
-            "Un-syncs expression parameters that no controller reads — reclaims sync bits " +
-            "without touching menus, OSC, or local behavior.";
+            "Un-syncs expression parameters that no controller reads. Menus, OSC and local " +
+            "behavior are unchanged.";
 
         internal override IReadOnlyList<ModuleOption> Options => AllOptions;
         internal override IReadOnlyList<ModuleListOption> ListOptions => AllListOptions;
@@ -48,11 +49,11 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             if (analysis?.StrippableBits > 0) {
-                return ($"-{analysis.Value.StrippableBits} sync bits",
-                    $"{analysis.Value.StrippableParams} unused synced parameter(s) on the analyzed avatar.");
+                return ($"−{analysis.Value.StrippableBits} sync bits",
+                    $"{Count(analysis.Value.StrippableParams, "unused synced parameter")} on the analyzed avatar.");
             }
             return StripUnusedParamsPass.LastBits > 0
-                ? ($"-{StripUnusedParamsPass.LastBits} sync bits last bake", StripUnusedParamsPass.LastStats)
+                ? ($"−{StripUnusedParamsPass.LastBits} sync bits last bake", StripUnusedParamsPass.LastStats)
                 : ((string, string)?)null;
         }
 

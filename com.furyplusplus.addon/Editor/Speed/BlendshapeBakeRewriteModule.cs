@@ -21,19 +21,19 @@ namespace FuryPlusPlus {
     internal sealed class BlendshapeBakeRewriteModule : Module<BlendshapeBakeRewriteModule> {
         internal static readonly ModuleOption FixMultiFrameInterpolation = new ModuleOption(
             "fixMultiFrameInterpolation", "Fix multi-frame blendshape interpolation", true,
-            "Selects interpolation frames by their weights and corrects the extra division " +
-            "by 100 below the first frame. Disable for stock-identical behavior, including " +
-            "VRCFury's frame-selection and scaling bugs.",
+            "Picks interpolation frames by their weights and removes an extra division by 100 " +
+            "below the first frame. Turn it off for stock behavior, including VRCFury's " +
+            "frame-selection and scaling bugs.",
             affectsBakeOutput: true);
 
         internal override string Id => "blendshapeBakeRewrite";
-        internal override string DisplayName => "Fast blendshape optimizer bake";
+        internal override string DisplayName => "Speed up Blendshape Optimizer";
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "Controllers & animation";
         internal override string Description =>
-            "Rewrites VRCFury's Blendshape Optimizer bake to avoid gigabytes of array " +
-            "churn on dense meshes. Output is bit-identical except the (default-on) " +
-            "multi-frame interpolation fix below.";
+            "Rewrites VRCFury's Blendshape Optimizer bake so dense meshes no longer copy " +
+            "gigabytes of arrays. Output is identical apart from the interpolation fix below, " +
+            "which is on by default.";
         internal override IReadOnlyList<ModuleOption> Options { get; } = new[] { FixMultiFrameInterpolation };
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {

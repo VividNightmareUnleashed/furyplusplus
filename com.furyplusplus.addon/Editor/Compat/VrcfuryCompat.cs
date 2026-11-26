@@ -28,8 +28,15 @@ namespace FuryPlusPlus {
         internal bool Allows(Module module) => BlockReason == null || module.Kind == ModuleKind.Cosmetic;
 
         /** True when VRCFury is newer than the release this Fury++ was validated against. */
-        internal bool IsNewerThanTested =>
-            Versions.TryParse(PackageVersion, out var installed) && installed > Version.Parse(Versions.TestedVrcfury);
+        internal bool IsNewerThanTested => CompareToTested() > 0;
+
+        /** True when VRCFury is exactly the release this Fury++ was validated against. */
+        internal bool IsTestedVersion => CompareToTested() == 0;
+
+        private int? CompareToTested() =>
+            Versions.TryParse(PackageVersion, out var installed)
+                ? installed.CompareTo(Version.Parse(Versions.TestedVrcfury))
+                : (int?)null;
 
         internal static Assembly FindAvatarsAssembly() {
             return AppDomain.CurrentDomain.GetAssemblies()

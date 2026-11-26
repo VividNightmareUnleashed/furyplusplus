@@ -83,9 +83,12 @@ function Add-Entry([string]$relPath, [bool]$isFolder) {
 foreach ($f in $folders) { Add-Entry $f $true }
 foreach ($f in $files) { Add-Entry $f $false }
 
-if (Test-Path $out) { Remove-Item $out -Force }
-tar -czf $out -C $staging .
+# Write beside the target first so a failed tar never destroys an existing package.
+$partial = "$out.partial"
+if (Test-Path $partial) { Remove-Item $partial -Force }
+tar -czf $partial -C $staging .
 if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
+Move-Item $partial $out -Force
 
 Write-Host "Built: $out"
 Write-Host ("Entries: {0} folders, {1} files" -f $folders.Count, $files.Count)

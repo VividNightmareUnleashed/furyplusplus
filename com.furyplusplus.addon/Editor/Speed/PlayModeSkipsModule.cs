@@ -14,24 +14,25 @@ namespace FuryPlusPlus {
     internal sealed class PlayModeSkipsModule : Module<PlayModeSkipsModule> {
         // The skips change the play-mode avatar, so they count for the bake-cache key.
         internal static readonly ModuleOption SkipMipmapStreaming = new ModuleOption(
-            "skipMipmapStreaming", "Skip mipmap-streaming fix (upload-only SDK rule)", true,
-            "Skips the texture/material cloning pass that only exists to satisfy upload validation.",
+            "skipMipmapStreaming", "Skip mipmap-streaming fix", true,
+            "Skips cloning textures and materials to satisfy an SDK rule that only upload " +
+            "validation checks.",
             affectsBakeOutput: true);
         internal static readonly ModuleOption SkipMenuIconFixes = new ModuleOption(
-            "skipMenuIconFixes", "Skip menu icon resize/compress", true,
-            "Menu icons render fine untouched in play mode.",
+            "skipMenuIconFixes", "Skip menu icon resize and compression", true,
+            "Menu icons work untouched in play mode.",
             affectsBakeOutput: true);
         internal static readonly ModuleOption SkipFinalValidation = new ModuleOption(
             "skipFinalValidation", "Skip final validation warnings", true,
-            "Param/contact-count warnings still fire on real uploads.",
+            "Parameter and contact count warnings still appear on uploads.",
             affectsBakeOutput: true);
 
         internal override string Id => "playModeSkips";
-        internal override string DisplayName => "Play-mode upload-only pass skipping";
+        internal override string DisplayName => "Skip upload-only passes in play mode";
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "Play-mode iteration";
         internal override string Description =>
-            "Skips VRCFury passes that only matter for real uploads when building for play mode. " +
+            "Skips VRCFury passes that only matter for uploads when building for play mode. " +
             "Uploads are never affected.";
         internal override IReadOnlyList<ModuleOption> Options { get; } =
             new[] { SkipMipmapStreaming, SkipMenuIconFixes, SkipFinalValidation };

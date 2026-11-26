@@ -9,11 +9,12 @@ namespace FuryPlusPlus {
      */
     internal sealed class ArmatureDebugInfoModule : Module<ArmatureDebugInfoModule> {
         internal override string Id => "skipArmatureDebugInfo";
-        internal override string DisplayName => "Armature debug-component suppression";
+        internal override string DisplayName => "Skip bone debug info in play mode";
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "Armature & links";
         internal override string Description =>
-            "Skips VRCFuryDebugInfo components on merged bones in preview builds; upload output is unchanged.";
+            "Skips the VRCFuryDebugInfo components Armature Link adds to merged bones in play " +
+            "mode. Uploads are unchanged.";
 
         [ThreadStatic] private static bool suppress;
 

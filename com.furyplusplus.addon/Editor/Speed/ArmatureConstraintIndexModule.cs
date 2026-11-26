@@ -12,11 +12,12 @@ namespace FuryPlusPlus {
      */
     internal sealed class ArmatureConstraintIndexModule : Module<ArmatureConstraintIndexModule> {
         internal override string Id => "armatureConstraintIndex";
-        internal override string DisplayName => "Armature constraint index";
+        internal override string DisplayName => "Index constraints";
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "Armature & links";
         internal override string Description =>
-            "One per-phase constraint index instead of thousands of whole-avatar constraint scans.";
+            "Builds one constraint index per phase instead of scanning the whole avatar thousands " +
+            "of times.";
 
         private sealed class Entry {
             internal int Order;

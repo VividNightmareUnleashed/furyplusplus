@@ -19,16 +19,18 @@ namespace FuryPlusPlus {
      */
     internal sealed class ToggleFadeModule : Module<ToggleFadeModule> {
         internal override string Id => "toggleFadeTrees";
-        internal override string DisplayName => "Fade toggles → smoothed blendtree";
+        internal override string DisplayName => "Convert fade toggles to blendtrees";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Animator layers";
         internal override bool DefaultEnabled => false;
         internal override string Description =>
-            "Converts pure-crossfade transition toggles (empty in/out states, symmetric blend " +
-            "times, float-only static content) into a time-smoothed parameter driving a 1D " +
-            "blendtree, removing one 4-state layer per toggle. The fade curve becomes " +
-            "exponential-ish instead of linear and mid-fade interruptions reverse immediately — " +
-            "judge the feel on your own avatar before leaving this on.";
+            "Turns simple crossfade toggles into a smoothed parameter driving a blendtree, " +
+            "removing one layer per toggle. The fade feels slightly different, so judge it on " +
+            "your own avatar before leaving this on.";
+        internal override string Details =>
+            "Matches toggles with empty in and out states, the same fade time both ways and " +
+            "static float-only content. The fade eases out instead of moving linearly, and " +
+            "interrupting a fade reverses it at once.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             ToggleTreeCompat.DemandCore();
@@ -42,7 +44,7 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
             ToggleFadePass.LastConverted > 0
-                ? ($"{ToggleFadePass.LastConverted} fade toggles converted last bake", ToggleFadePass.LastStats)
+                ? ($"{Count(ToggleFadePass.LastConverted, "fade toggle")} converted last bake", ToggleFadePass.LastStats)
                 : ((string, string)?)null;
     }
 

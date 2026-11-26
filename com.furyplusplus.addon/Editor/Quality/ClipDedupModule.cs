@@ -18,12 +18,12 @@ namespace FuryPlusPlus {
      */
     internal sealed class ClipDedupModule : Module<ClipDedupModule> {
         internal override string Id => "clipDedup";
-        internal override string DisplayName => "Deduplicate generated clips (controller-wide)";
+        internal override string DisplayName => "Share identical generated clips";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Animation clips";
         internal override string Description =>
-            "Saves identical VRCFury-generated animation clips as one shared asset instead " +
-            "of one per layer or blendtree slot.";
+            "Saves identical VRCFury-generated clips as one shared asset instead of one per layer " +
+            "or blendtree slot.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) => ClipDedupPass.Install(harmony);
 
@@ -32,7 +32,7 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
             ClipDedupPass.LastDuplicates > 0
-                ? ($"{ClipDedupPass.LastDuplicates} duplicate clips removed last bake", ClipDedupPass.LastStats)
+                ? ($"{Count(ClipDedupPass.LastDuplicates, "duplicate clip")} removed last bake", ClipDedupPass.LastStats)
                 : ((string, string)?)null;
     }
 

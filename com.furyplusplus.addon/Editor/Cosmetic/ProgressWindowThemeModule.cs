@@ -20,17 +20,18 @@ namespace FuryPlusPlus {
 
         internal static readonly ModuleOption LiquidBar = new ModuleOption(
             "liquidBar", "Liquid progress fill", true,
-            "Animates the progress bar as liquid with waves and sparkles. Off: a flat accent color.");
+            "Animates the progress bar as liquid with waves and sparkles. Off: a flat accent " +
+            "color.");
 
         private static readonly ModuleOption[] AllOptions = { LiquidBar, LiveTimings };
 
         internal override string Id => "progressWindowTheme";
-        internal override string DisplayName => "Progress window theme";
+        internal override string DisplayName => "Theme the progress window";
         internal override ModuleKind Kind => ModuleKind.Cosmetic;
         internal override string SettingsGroup => "Editor visuals";
         internal override string Description =>
-            "Themes VRCFury's build progress window and shows Fury++'s status there, including a "
-            + "warning when optimizations are off.";
+            "Themes VRCFury's build progress window and shows Fury++'s status there, including a " +
+            "warning when optimizations are off.";
 
         internal override IReadOnlyList<ModuleOption> Options => AllOptions;
 

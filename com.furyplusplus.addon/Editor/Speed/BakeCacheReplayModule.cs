@@ -17,12 +17,10 @@ namespace FuryPlusPlus {
      */
     internal sealed class BakeCacheReplayModule : Module<BakeCacheReplayModule> {
         internal static readonly ModuleOption CaptureOnly = new ModuleOption(
-            "captureOnly",
-            "Capture snapshots but never replay (validation)",
-            false,
-            "Captures and refreshes snapshots on every successful bake and logs when a replay would " +
-            "have happened, but never restores one. Use it for a few days to check the cache against " +
-            "your own avatars before trusting replays.");
+            "captureOnly", "Capture only, never replay (validation)", false,
+            "Captures and refreshes snapshots on every successful bake and logs when a replay " +
+            "would have happened, but never restores one. Use it for a few days to check the " +
+            "cache against your own avatars before trusting replays.");
 
         private static readonly ModuleOption[] options = { CaptureOnly };
         private static readonly ReplayParticipant ChainParticipant = new ReplayParticipant();
@@ -30,19 +28,22 @@ namespace FuryPlusPlus {
         private static double savedSeconds;
 
         internal override string Id => "bakeCacheReplay";
-        internal override string DisplayName => "Bake cache replay (⚗️EXPERIMENTAL)";
+        internal override string DisplayName => "Replay unchanged bakes from cache";
+        internal override bool Experimental => true;
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override bool DefaultEnabled => false;
         internal override string SettingsGroup => "Play-mode iteration";
         internal override IReadOnlyList<ModuleOption> Options => options;
         internal override string Description =>
-            "EXPERIMENTAL. When nothing that could affect the bake changed since the last successful " +
-            "play-mode bake, restores the avatar from a cached copy of the processed result and skips " +
-            "the whole NDMF+VRCFury preprocessor chain. Play mode still needs Unity's normal startup, " +
-            "so entry is faster but not instant, and far lighter on CPU, memory and disk. Snapshots live " +
-            "in Packages/com.furyplusplus.bakecache (safe to delete). Uploads are never cached. Avatars " +
-            "that reference scene objects outside their own hierarchy are not cached, and AudioLink's " +
-            "play-mode refresh is skipped on replayed bakes.";
+            "When nothing that affects the bake changed since the last play-mode bake, restores " +
+            "the processed avatar from a cached copy and skips the whole NDMF and VRCFury chain. " +
+            "Uploads are never cached.";
+        internal override string Details =>
+            "Play mode still needs Unity's normal startup, so entry is faster but not instant, " +
+            "and far lighter on CPU, memory and disk. Snapshots live in " +
+            "Packages/com.furyplusplus.bakecache and are safe to delete. Avatars that reference " +
+            "scene objects outside their own hierarchy are not cached, and AudioLink's play-mode " +
+            "refresh is skipped on replayed bakes.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             BakeChainAnchor.EnsureInstalled(harmony);
@@ -57,24 +58,16 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             return replays > 0
-                ? ($"replayed {replays} bakes (~{SavedSecondsText}s saved)",
+                ? ($"replayed {Count(replays, "bake")} (~{SavedSecondsText} s saved)",
                     "Play-mode bakes skipped by restoring the cached processed avatar.")
                 : ((string, string)?)null;
         }
 
-        internal override void DrawExtraSettings() {
-            using (new EditorGUILayout.HorizontalScope()) {
-                GUILayout.Space(18f);
-                if (GUILayout.Button(
-                        new GUIContent("Clear bake cache",
-                            "Deletes every cached snapshot and fingerprint record; the next " +
-                            "play-mode bake starts from scratch."),
-                        GUILayout.Width(130f))) {
-                    BakeCacheSnapshotStore.ClearAll();
-                }
-                GUILayout.FlexibleSpace();
-            }
-        }
+        internal override IReadOnlyList<(string Label, string Tooltip, Action Run)> Actions { get; } = new[] {
+            ("Clear bake cache",
+                "Deletes every cached snapshot and fingerprint record; the next play-mode bake starts from scratch.",
+                (Action)BakeCacheSnapshotStore.ClearAll),
+        };
 
         private sealed class ReplayParticipant : BakeChainAnchor.Participant {
             private readonly HashSet<string> ineligibleLogged = new HashSet<string>();

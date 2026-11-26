@@ -2,21 +2,26 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
+using UnityEngine.UIElements;
 using AvatarDescriptor = VRC.SDK3.Avatars.Components.VRCAvatarDescriptor;
+using C = FuryPlusPlus.FuryColors;
 
 namespace FuryPlusPlus {
     /**
-     * Tools > FuryPlusPlus > Settings. Can open before Bootstrap ran or without VRCFury, so it
-     * renders from ModuleRegistry.GetStatus. Every number shown is measured during a bake or
-     * projected from the picked avatar by Estimators; an empty spot means "no data yet".
+     * Tools > FuryPlusPlus > Settings, in UI Toolkit. It can open before Bootstrap ran or without
+     * VRCFury, so it renders from ModuleRegistry.GetStatus. Every number shown is measured during a
+     * bake or projected from the picked avatar by Estimators; an empty spot means "no data yet".
+     * The tree is rebuilt whenever the state it shows changes (polled twice a second).
      */
     internal class SettingsWindow : EditorWindow {
         private const string TabKey = "FuryPlusPlus.SettingsTab";
         private const string BreakdownKey = "FuryPlusPlus.BakeBreakdown";
-        private const string AdvancedKey = "FuryPlusPlus.AdvancedOpen";
         private const string TargetKey = "FuryPlusPlus.AnalyzeTarget";
+        private const string MonoFontName = "Consolas";
 
         private sealed class Tab {
             internal ModuleKind Kind;
@@ -28,23 +33,23 @@ namespace FuryPlusPlus {
 
         private static readonly Tab[] Tabs = {
             new Tab {
-                Kind = ModuleKind.Speed, Title = "Build speed",
-                Note = "Faster bakes with identical output. Use Benchmark above for a before/after.",
+                Kind = ModuleKind.Speed, Title = "Speed",
+                Note = "Faster bakes. Output stays the same unless an option says otherwise.",
                 GroupOrder = new[] { "Armature & links", "Controllers & animation", "SPS", "Play-mode iteration" },
             },
             new Tab {
                 Kind = ModuleKind.Quality, Title = "Quality",
-                Note = "Changes the bake output: fewer animator layers, fewer sync bits.",
+                Note = "Changes the bake output on purpose: fewer layers, clips and sync bits.",
                 GroupOrder = new[] { "Animator layers", "Animation clips", "Parameter compressor (sync bits)" },
             },
             new Tab {
-                Kind = ModuleKind.Pass, Title = "Passes",
-                Note = "SDK preprocessor passes that run on the finished avatar.",
+                Kind = ModuleKind.Pass, Title = "Parameters",
+                Note = "Runs on the finished avatar, after VRCFury.",
                 GroupOrder = new[] { "Synced parameters" },
             },
             new Tab {
                 Kind = ModuleKind.Cosmetic, Title = "Extras",
-                Note = "Editor visuals and diagnostics. Never affects the bake output.",
+                Note = "Editor visuals and diagnostics. Never changes the bake output.",
                 GroupOrder = new[] { "Editor visuals" },
             },
         };
@@ -63,430 +68,341 @@ namespace FuryPlusPlus {
             ("Menu", "Controllers & animation"),
         };
 
-        /** VRCFury's own orange marks the stock baseline; purple is the Fury++ accent. */
-        private static readonly Color StockOrange = new Color(1f, 0.5f, 0f);
-        private static readonly Color FuryPurple = new Color(0.72f, 0.30f, 1f);
-
-        private static GUIStyle gainStyle, miniWrapStyle, valueStyle, deltaStyle;
-        private static GUIStyle redRightStyle, greenRightStyle, miniRightStyle, footerStyle;
-        private static GUIContent infoIcon;
-        private static Color gaugeBack, zebraTint, bandTint;
-
-        private Vector2 scroll;
         // Serialized to survive script reloads; SessionState re-resolves it after play mode.
         [SerializeField] private AvatarDescriptor estimateTarget;
         private bool autoPickedTarget;
         private Estimators.Result? analysis;
-        private string lastStatus;
-
-        // Bake history is parsed once per recorded bake, not per GUI event.
-        private int bakeCacheVersion = -1;
-        private BakeHistory.Record? lastBake;
-        private BakeHistory.Record? stockBaseline;
-        private List<(string Name, double Ms)> lastPhases;
-        private List<(string Name, double Ms)> stockPhases;
+        private ScrollView scroll;
+        private string shownState;
 
         internal static void Open() {
             var window = GetWindow<SettingsWindow>(utility: false, title: "FuryPlusPlus", focus: true);
-            window.minSize = new Vector2(480, 420);
+            window.minSize = new Vector2(480, 520);
             window.Show();
         }
 
-        private void OnInspectorUpdate() {
-            if (lastStatus == OnlineChecks.Status) return;
-            lastStatus = OnlineChecks.Status;
-            Repaint();
-        }
-
-        private static GUIStyle Colored(GUIStyle source, Color color, TextAnchor? alignment = null) {
-            var style = new GUIStyle(source);
-            if (alignment.HasValue) style.alignment = alignment.Value;
-            style.normal.textColor = style.hover.textColor = color;
-            return style;
-        }
-
-        private static void EnsureStyles() {
-            if (gainStyle != null) return;
-            var pro = EditorGUIUtility.isProSkin;
-            var green = pro ? new Color(0.45f, 0.86f, 0.45f) : new Color(0f, 0.45f, 0f);
-            var red = pro ? new Color(0.94f, 0.50f, 0.45f) : new Color(0.72f, 0.11f, 0.11f);
-            gainStyle = Colored(EditorStyles.miniLabel, green, TextAnchor.MiddleRight);
-            miniWrapStyle = new GUIStyle(EditorStyles.miniLabel) { wordWrap = true };
-            valueStyle = new GUIStyle(EditorStyles.boldLabel) { fontSize = 15 };
-            deltaStyle = Colored(miniWrapStyle, green);
-            redRightStyle = Colored(EditorStyles.miniLabel, red, TextAnchor.MiddleRight);
-            greenRightStyle = Colored(EditorStyles.miniLabel, green, TextAnchor.MiddleRight);
-            miniRightStyle = new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleRight };
-            footerStyle = new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleCenter };
-            footerStyle.hover.textColor = EditorStyles.linkLabel.normal.textColor;
-            var ink = pro ? Color.white : Color.black;
-            gaugeBack = new Color(ink.r, ink.g, ink.b, pro ? 0.08f : 0.12f);
-            zebraTint = new Color(ink.r, ink.g, ink.b, 0.03f);
-            bandTint = new Color(ink.r, ink.g, ink.b, pro ? 0.06f : 0.07f);
-            infoIcon = new GUIContent(EditorGUIUtility.IconContent("console.infoicon.sml").image,
-                "Projections describe the un-baked avatar.\n"
-                + "Bake times vary with editor state: compare benchmark and normal bakes back-to-back.");
-        }
-
-        private void OnGUI() {
-            EnsureStyles();
-            scroll = EditorGUILayout.BeginScrollView(scroll);
-            EditorGUILayout.Space();
-            DrawStatus();
-            DrawOnlineChecks();
-            EditorGUILayout.Space();
-            DrawHeader();
-            EditorGUILayout.Space();
-            DrawMasterControls();
-            EditorGUILayout.Space();
-            DrawAdvanced();
-            EditorGUILayout.EndScrollView();
-            DrawFooter();
-        }
-
-        // ---- Status and online checks ------------------------------------------------
-
-        private static void DrawStatus() {
-            var compat = Bootstrap.Compat;
-            if (compat == null) {
-                EditorGUILayout.HelpBox(Bootstrap.DisabledReason == null
-                    ? "FuryPlusPlus has not initialized yet."
-                    : "FuryPlusPlus inactive: " + Bootstrap.DisabledReason, MessageType.Warning);
-            } else if (compat.BlockReason != null) {
-                EditorGUILayout.HelpBox($"Optimizations are off for VRCFury {compat.PackageVersion}. {compat.BlockReason} "
-                    + "Avatars bake with stock VRCFury.", MessageType.Warning);
-            } else if (compat.IsNewerThanTested) {
-                EditorGUILayout.HelpBox($"VRCFury {compat.PackageVersion} is newer than {Versions.TestedVrcfury}, the last "
-                    + "version Fury++ was tested with. Each module checks the VRCFury code it patches and turns itself "
-                    + "off if that code changed. If a bake misbehaves, turn Fury++ off and report it.", MessageType.Info);
-            } else {
-                EditorGUILayout.HelpBox($"Running with VRCFury {compat.PackageVersion}.", MessageType.Info);
-            }
-
-            if (OnlineChecks.PendingChange != null) {
-                using (new EditorGUILayout.HorizontalScope()) {
-                    EditorGUILayout.HelpBox(OnlineChecks.PendingChange, MessageType.Warning);
-                    if (GUILayout.Button("Reload scripts", GUILayout.Width(110), GUILayout.Height(38))) {
-                        EditorUtility.RequestScriptReload();
-                    }
-                }
-            }
-        }
-
-        private static void DrawOnlineChecks() {
-            var allowed = Settings.OnlineChecks == true;
-            var toggled = EditorGUILayout.ToggleLeft(new GUIContent("Check GitHub for updates and VRCFury problems",
-                "Once per Unity session. GitHub sees your IP address; no avatar data or version information is sent."),
-                allowed);
-            if (toggled != allowed) {
-                Settings.OnlineChecks = toggled;
-                if (toggled) OnlineChecks.CheckNow();
-            }
-            using (new EditorGUILayout.HorizontalScope()) {
-                GUILayout.Label(OnlineChecks.Status, EditorStyles.wordWrappedMiniLabel);
-                GUILayout.FlexibleSpace();
-                var newer = OnlineChecks.NewerRelease;
-                if (newer != null && GUILayout.Button("Release notes", EditorStyles.miniButton)) {
-                    Application.OpenURL(OnlineChecks.ReleasesUrl + "/tag/v" + newer);
-                }
-                using (new EditorGUI.DisabledScope(OnlineChecks.IsChecking)) {
-                    if (GUILayout.Button("Check now", EditorStyles.miniButton)) OnlineChecks.CheckNow();
-                }
-            }
-        }
-
-        // ---- Master switch and module tabs ---------------------------------------------
-
-        private static void DrawMasterControls() {
-            var master = EditorGUILayout.ToggleLeft(
-                new GUIContent("Enable FuryPlusPlus", "Master switch for every module."), Settings.MasterEnabled);
-            if (master != Settings.MasterEnabled) {
-                Settings.MasterEnabled = master;
-                if (master && Bootstrap.Compat == null) Bootstrap.Initialize();
-            }
-            using (new EditorGUILayout.HorizontalScope()) {
-                if (GUILayout.Button("Restore recommended", GUILayout.Width(160))) {
-                    Settings.RestoreRecommended();
-                    if (Bootstrap.Compat == null) Bootstrap.Initialize();
-                }
-                if (GUILayout.Button("Disable all optimizations", GUILayout.Width(180))) {
-                    Settings.DisableAllModules();
-                }
-            }
-        }
-
-        private void DrawAdvanced() {
-            using (new EditorGUI.DisabledScope(!Settings.MasterEnabled)) {
-                var open = SessionState.GetBool(AdvancedKey, false);
-                var nowOpen = EditorGUILayout.Foldout(open, new GUIContent("⚠ Advanced",
-                    "Every optimization, grouped by kind. The defaults are the recommended setup."), true);
-                if (nowOpen != open) SessionState.SetBool(AdvancedKey, nowOpen);
-                if (!nowOpen) return;
-
-                var tab = Mathf.Clamp(SessionState.GetInt(TabKey, 0), 0, Tabs.Length - 1);
-                var newTab = GUILayout.Toolbar(tab, Tabs.Select(t => t.Title).ToArray());
-                if (newTab != tab) SessionState.SetInt(TabKey, newTab);
-                EditorGUILayout.Space(2);
-                DrawTab(Tabs[newTab]);
-            }
-        }
-
-        private void DrawTab(Tab tab) {
-            EditorGUILayout.LabelField(tab.Note, miniWrapStyle);
-            EditorGUILayout.Space(4);
-
-            var groups = ModuleRegistry.All
-                .Where(module => module.Kind == tab.Kind)
-                .GroupBy(module => module.SettingsGroup ?? "Other")
-                .OrderBy(group => GroupRank(tab, group.Key)); // stable: unlisted groups keep registry order
-            foreach (var group in groups) {
-                EditorGUILayout.LabelField(group.Key, EditorStyles.boldLabel);
-                foreach (var module in group) DrawModule(module);
-                EditorGUILayout.Space(6);
-            }
-            if (tab.Kind == ModuleKind.Cosmetic) DrawDiagnostics();
-        }
-
-        private static int GroupRank(Tab tab, string title) {
-            var index = Array.IndexOf(tab.GroupOrder, title);
-            if (index >= 0) return index;
-            return title == "Other" ? int.MaxValue : tab.GroupOrder.Length;
-        }
-
-        private void DrawModule(Module module) {
-            var status = ModuleRegistry.GetStatus(module);
-            var installed = status.State == ModuleState.Installed;
-
-            using (new EditorGUILayout.HorizontalScope()) {
-                using (new EditorGUI.DisabledScope(!installed)) {
-                    var content = new GUIContent(module.DisplayName, module.Description);
-                    var enabled = Settings.GetModulePref(module);
-                    var toggled = EditorGUILayout.ToggleLeft(content, enabled,
-                        GUILayout.Width(EditorStyles.label.CalcSize(content).x + 22f));
-                    if (toggled != enabled) Settings.SetModuleEnabled(module, toggled);
-                }
-                GUILayout.FlexibleSpace();
-                if (!installed) {
-                    GUILayout.Label(new GUIContent("— " + StateLabel(status.State), status.Message ?? ""),
-                        EditorStyles.miniLabel);
-                } else {
-                    var chip = GainChip(module);
-                    if (chip.HasValue) GUILayout.Label(new GUIContent(chip.Value.Text, chip.Value.Tooltip), gainStyle);
-                }
-            }
-
-            if (module.Options.Count > 0 || module.ListOptions.Count > 0) {
-                using (new EditorGUI.IndentLevelScope())
-                using (new EditorGUI.DisabledScope(!installed)) {
-                    foreach (var option in module.Options) {
-                        var value = module.IsOn(option);
-                        var toggled = EditorGUILayout.ToggleLeft(new GUIContent(option.Label, option.Description), value);
-                        if (toggled != value) Settings.SetOptionEnabled(module, option, toggled);
-                    }
-                    foreach (var option in module.ListOptions) {
-                        var value = Settings.GetListOption(module, option);
-                        var updated = EditorGUILayout.DelayedTextField(new GUIContent(option.Label, option.Description), value);
-                        if (updated != value) Settings.SetListOption(module, option, updated);
-                    }
-                }
-            }
-
-            if (installed) module.DrawExtraSettings();
-        }
-
-        private static string StateLabel(ModuleState state) {
-            switch (state) {
-                case ModuleState.NotInstalled: return "not installed";
-                case ModuleState.Blocked: return "blocked";
-                default: return "failed";
-            }
-        }
-
-        /** A module's stats must never break the window. */
-        private (string Text, string Tooltip)? GainChip(Module module) {
-            try {
-                return module.ReportGain(analysis);
-            } catch {
-                return null;
-            }
-        }
-
-        private static void DrawDiagnostics() {
-            EditorGUILayout.LabelField("Diagnostics", EditorStyles.boldLabel);
-            var detailed = EditorGUILayout.ToggleLeft(new GUIContent("Detailed profiling",
-                    "Times VRCFury's hottest internals per bake. Installs immediately; turning it off "
-                    + "removes the extra patches at the next script reload."),
-                Settings.DetailedProfiling);
-            if (detailed != Settings.DetailedProfiling) {
-                Settings.DetailedProfiling = detailed;
-                if (detailed) ProfilePatches.EnsureDetailedTargetsInstalled();
-            }
-            if (GUILayout.Button("Log last profile report", GUILayout.Width(180))) {
-                FuryPlusPlusProfilerApi.LogLastReport();
-            }
-        }
-
-        private static void DrawFooter() {
-            const string url = "https://github.com/VividNightmareUnleashed";
-            var content = new GUIContent($"FuryPlusPlus {Versions.FuryPlusPlus} — by vividnightmare", url);
-            var line = GUILayoutUtility.GetRect(content, footerStyle);
-            var size = footerStyle.CalcSize(content);
-            var rect = new Rect(line.x + (line.width - size.x) / 2f, line.y, size.x, line.height);
-            EditorGUIUtility.AddCursorRect(rect, MouseCursor.Link);
-            if (GUI.Button(rect, content, footerStyle)) Application.OpenURL(url);
-            EditorGUILayout.Space(2);
-        }
-
-        // ---- Header: avatar analysis cards and measured bake times -----------------------
-
-        private void RefreshBakeHistory() {
-            if (bakeCacheVersion == BakeHistory.Version) return;
-            bakeCacheVersion = BakeHistory.Version;
-            lastBake = BakeHistory.LastBake;
-            stockBaseline = BakeHistory.StockBaseline;
-            lastPhases = BakeHistory.LastPhases();
-            stockPhases = BakeHistory.StockPhases();
-        }
-
-        private void DrawHeader() {
-            RefreshBakeHistory();
+        private void CreateGUI() {
             if (estimateTarget == null && !autoPickedTarget) {
                 autoPickedTarget = true;
                 estimateTarget = RestoreTarget() ?? FindObjectOfType<AvatarDescriptor>();
             }
-            using (new EditorGUILayout.HorizontalScope()) {
-                var picked = (AvatarDescriptor)EditorGUILayout.ObjectField(estimateTarget, typeof(AvatarDescriptor), true);
-                if (picked != estimateTarget) {
-                    estimateTarget = picked;
-                    SessionState.SetString(TargetKey,
-                        picked == null ? "" : GlobalObjectId.GetGlobalObjectIdSlow(picked).ToString());
-                }
-                using (new EditorGUI.DisabledScope(estimateTarget == null)) {
-                    if (GUILayout.Button("Analyze", GUILayout.Width(80))) analysis = Estimators.Analyze(estimateTarget);
-                }
-                GUILayout.Label(infoIcon, GUILayout.Width(20));
+            Rebuild();
+            rootVisualElement.schedule.Execute(() => {
+                if (State() != shownState) Rebuild();
+            }).Every(500);
+        }
+
+        /** Everything the window shows, so it can rebuild only when something changed. */
+        private string State() {
+            var state = new StringBuilder();
+            var compat = Bootstrap.Compat;
+            state.Append(compat?.PackageVersion).Append(compat?.BlockReason).Append(Bootstrap.DisabledReason)
+                .Append(Settings.MasterEnabled).Append(Settings.OnlineChecks).Append(Settings.DetailedProfiling)
+                .Append(OnlineChecks.Status).Append(OnlineChecks.PendingChange).Append(OnlineChecks.NewerRelease)
+                .Append(OnlineChecks.IsChecking).Append(BakeHistory.Version).Append(BakeHistory.BenchmarkPending)
+                .Append(DbtConsolidationPass.LastMergedLayers).Append(SessionState.GetInt(TabKey, 0))
+                .Append(SessionState.GetBool(BreakdownKey, true));
+            foreach (var module in ModuleRegistry.All) {
+                state.Append(ModuleRegistry.GetStatus(module).State).Append(Settings.GetModulePref(module))
+                    .Append(GainChip(module)?.Text);
+                foreach (var option in module.Options) state.Append(module.IsOn(option));
+                foreach (var option in module.ListOptions) state.Append(Settings.GetListOption(module, option));
             }
-            EditorGUILayout.Space(2);
+            return state.ToString();
+        }
 
-            var cardWidth = Mathf.Max(106f, (position.width - 42f) / 3f);
-            using (new EditorGUILayout.HorizontalScope()) {
-                DrawSyncCard(cardWidth);
-                DrawFxLayersCard(cardWidth);
-                DrawLastBakeCard(cardWidth);
+        private void Rebuild() {
+            var offset = scroll?.scrollOffset ?? Vector2.zero;
+            var root = rootVisualElement;
+            root.Clear();
+            root.style.backgroundColor = C.Window;
+
+            root.Add(BrandHeader());
+            root.Add(StatusLine());
+            if (OnlineChecks.PendingChange != null) root.Add(PendingChangeLine());
+
+            scroll = new ScrollView(ScrollViewMode.Vertical) {
+                horizontalScrollerVisibility = ScrollerVisibility.Hidden,
+                style = { flexGrow = 1 },
+            };
+            var body = Ui.Column();
+            body.style.opacity = Settings.MasterEnabled ? 1f : 0.4f;
+            body.SetEnabled(Settings.MasterEnabled);
+            body.Add(LastBakeSection());
+            body.Add(ProjectionCards());
+            var breakdown = BreakdownSection();
+            if (breakdown != null) body.Add(breakdown);
+            body.Add(TabStrip(out var tab));
+            body.Add(ModuleList(tab));
+            scroll.Add(body);
+            root.Add(scroll);
+            root.Add(Footer());
+
+            shownState = State();
+            scroll.schedule.Execute(() => scroll.scrollOffset = offset);
+        }
+
+        // ---- Header and status -------------------------------------------------------------
+
+        private VisualElement BrandHeader() {
+            var header = Ui.Row();
+            header.style.backgroundColor = C.Raised;
+            header.style.flexShrink = 0;
+            Ui.Pad(header, 14, 16);
+            Ui.Border(header, C.Line, top: false, sides: false);
+
+            var brand = new SlantPlate(C.Tag, 11) { style = { height = 34, flexShrink = 0 } };
+            brand.Add(Ui.Text("FURY", 24, C.Orange, FontStyle.BoldAndItalic));
+            brand.Add(Ui.Text("++", 24, C.PurpleInk, FontStyle.BoldAndItalic));
+
+            var compat = Bootstrap.Compat;
+            var identity = Ui.Column().With(2,
+                Ui.Text("Faster, leaner VRCFury bakes", 13, C.Ink, FontStyle.Bold),
+                Mono(Ui.Text($"{Versions.FuryPlusPlus} · VRCFury {compat?.PackageVersion ?? "not loaded"}", 11, C.Dim)));
+            identity.style.flexShrink = 1;
+
+            header.With(14, brand, identity, Ui.Spacer());
+            header.Add(Ui.Text("Optimizations", 12, C.Dim));
+            header.With(8, MasterSwitch());
+            return header;
+        }
+
+        private VisualElement MasterSwitch() {
+            var on = Settings.MasterEnabled;
+            var plate = new SlantPlate(on ? C.Orange : C.Well, 26 / 3f) {
+                tooltip = "Master switch for every module.",
+                style = { height = 26, flexShrink = 0, marginLeft = 8 },
+            };
+            var knob = new VisualElement { style = { width = 10, height = 10, backgroundColor = on ? C.Tag : new Color(0.42f, 0.42f, 0.42f) } };
+            var label = Ui.Text(on ? "ON" : "OFF", 14, on ? C.Tag : C.Dim, FontStyle.BoldAndItalic);
+            if (on) plate.With(6, label, knob);
+            else plate.With(6, knob, label);
+            Ui.Clickable(plate, () => {
+                Settings.MasterEnabled = !Settings.MasterEnabled;
+                if (Settings.MasterEnabled && Bootstrap.Compat == null) Bootstrap.Initialize();
+                Rebuild();
+            });
+            return plate;
+        }
+
+        private VisualElement StatusLine() {
+            var compat = Bootstrap.Compat;
+            string text;
+            Color mark;
+            var warning = false;
+            if (!Settings.MasterEnabled) {
+                text = "Fury++ is off. Avatars bake with stock VRCFury.";
+                mark = C.Dim;
+            } else if (compat == null) {
+                text = Bootstrap.DisabledReason == null
+                    ? "Fury++ hasn't started yet."
+                    : "Fury++ is inactive: " + Bootstrap.DisabledReason;
+                mark = C.Dim;
+            } else if (compat.BlockReason != null) {
+                text = $"Optimizations are off for VRCFury {compat.PackageVersion}. {compat.BlockReason} "
+                       + "Avatars bake with stock VRCFury.";
+                mark = C.Yellow;
+                warning = true;
+            } else if (compat.IsNewerThanTested) {
+                text = $"VRCFury {compat.PackageVersion} is newer than {Versions.TestedVrcfury}, the last version tested. "
+                       + "Modules whose VRCFury code changed turn themselves off.";
+                mark = C.PurpleInk;
+            } else {
+                text = compat.IsTestedVersion
+                    ? $"Running with VRCFury {compat.PackageVersion}, the version this release was tested with."
+                    : $"Running with VRCFury {compat.PackageVersion} (tested up to {Versions.TestedVrcfury}).";
+                mark = C.Green;
             }
 
-            if (BakeHistory.BenchmarkPending) {
-                using (new EditorGUILayout.HorizontalScope()) {
-                    EditorGUILayout.HelpBox("Benchmark armed: the next bake runs without FuryPlusPlus modules "
-                        + "and records the stock VRCFury time as the baseline.", MessageType.Info);
-                    if (GUILayout.Button("Cancel", GUILayout.Width(60), GUILayout.Height(38))) {
-                        BakeHistory.BenchmarkPending = false;
-                    }
+            var line = Ui.Row();
+            line.style.flexShrink = 0;
+            line.style.backgroundColor = warning ? C.WarnGround : C.Strip;
+            Ui.Pad(line, 8, 16);
+            Ui.Border(line, C.Line, top: false, sides: false);
+            var dot = new VisualElement { style = { width = 8, height = 8, backgroundColor = mark, flexShrink = 0 } };
+            var label = Ui.Text(text, 12, warning ? C.WarnInk : C.Ink);
+            label.style.flexShrink = 1;
+            line.With(8, dot, label, Ui.Spacer());
+
+            var installed = ModuleRegistry.All.Count(ModuleRegistry.IsActive);
+            if (compat != null) line.With(8, Mono(Ui.Text($"{installed}/{ModuleRegistry.All.Length} modules", 11, C.Dim)));
+            return line;
+        }
+
+        private VisualElement PendingChangeLine() {
+            var line = Ui.Row();
+            line.style.flexShrink = 0;
+            line.style.backgroundColor = C.WarnGround;
+            Ui.Pad(line, 8, 16);
+            Ui.Border(line, C.Line, top: false, sides: false);
+            var label = Ui.Text(OnlineChecks.PendingChange, 12, C.WarnInk);
+            label.style.flexShrink = 1;
+            return line.With(10, label, Ui.Spacer(),
+                Ui.Button("Reload scripts", "Apply the downloaded blocklist now.", EditorUtility.RequestScriptReload));
+        }
+
+        // ---- Last bake ----------------------------------------------------------------------
+
+        private VisualElement LastBakeSection() {
+            var section = Ui.Column();
+            Ui.Pad(section, 16, 16);
+            section.style.paddingBottom = 14;
+
+            var picker = new ObjectField { objectType = typeof(AvatarDescriptor), allowSceneObjects = true, value = estimateTarget };
+            picker.style.width = 190;
+            picker.style.marginLeft = picker.style.marginRight = 0;
+            picker.RegisterValueChangedCallback(change => {
+                estimateTarget = change.newValue as AvatarDescriptor;
+                SessionState.SetString(TargetKey,
+                    estimateTarget == null ? "" : GlobalObjectId.GetGlobalObjectIdSlow(estimateTarget).ToString());
+            });
+            var analyze = Ui.Button("Analyze",
+                "Counts synced bits and FX layers on the picked avatar, before baking.",
+                () => {
+                    if (estimateTarget == null) return;
+                    analysis = Estimators.Analyze(estimateTarget);
+                    Rebuild();
+                });
+            section.Add(Ui.Row().With(8, Ui.Eyebrow("Last bake"), Ui.Spacer(), Ui.Text("Avatar", 12, C.Dim), picker, analyze));
+
+            var last = BakeHistory.LastBake;
+            var stock = BakeHistory.StockBaseline;
+            var comparable = last.HasValue && stock.HasValue && stock.Value.Avatar == last.Value.Avatar;
+
+            var headline = Ui.Row();
+            headline.style.alignItems = Align.FlexEnd;
+            headline.style.flexWrap = Wrap.Wrap;
+            var big = Ui.Text(last.HasValue ? FormatMs(last.Value.TotalMs) : "—", 40, C.Bright, FontStyle.BoldAndItalic);
+            if (last.HasValue) big.tooltip = $"{AvatarLeaf(last.Value.Avatar)} · {last.Value.Date}";
+            headline.Add(big);
+            if (comparable) {
+                var saved = stock.Value.TotalMs - last.Value.TotalMs;
+                headline.With(12, saved > 0
+                    ? Mono(Ui.Text($"−{FormatMs(saved)} vs stock", 13, C.Green, FontStyle.Bold))
+                    : Ui.Text("no gain vs stock", 12, C.Dim));
+                if (saved > 0) {
+                    headline.With(10, Mono(Ui.Text($"{stock.Value.TotalMs / last.Value.TotalMs:0.0}× faster", 13, C.Dim)));
                 }
+            } else if (!last.HasValue) {
+                headline.With(12, Ui.Text(stock.HasValue ? "Baseline recorded. Bake to compare." : "Enter play mode or upload to time a bake.", 12, C.Dim));
+            }
+            section.With(10, headline);
+
+            if (comparable) {
+                var max = Math.Max(stock.Value.TotalMs, last.Value.TotalMs);
+                section.With(10,
+                    ComparisonRow("VRCFury", stock.Value.TotalMs, max, C.Orange, C.Red),
+                    ComparisonRow("Fury++", last.Value.TotalMs, max, C.Purple, C.Green));
             }
 
-            DrawBakeBreakdown();
+            section.With(12, BakeHistory.BenchmarkPending ? BenchmarkArmed() : BenchmarkRow(stock, last, comparable));
+            return section;
         }
 
-        private static AvatarDescriptor RestoreTarget() {
-            var raw = SessionState.GetString(TargetKey, "");
-            if (string.IsNullOrEmpty(raw) || !GlobalObjectId.TryParse(raw, out var id)) return null;
-            return GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as AvatarDescriptor;
+        private static VisualElement ComparisonRow(string name, double ms, double max, Color bar, Color ink) {
+            var label = Ui.Text(name, 12, C.Dim);
+            label.style.width = 60;
+            var value = Mono(Ui.Text(FormatMs(ms), 12, ink));
+            value.style.width = 60;
+            value.style.unityTextAlign = TextAnchor.MiddleRight;
+            var row = Ui.Row().With(10, label, Ui.Bar(8, ((float)(ms / max), bar)), value);
+            row.style.marginBottom = 4;
+            return row;
         }
 
-        private static EditorGUILayout.VerticalScope Card(float width, string title) {
-            var scope = new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.Width(width), GUILayout.MinHeight(80));
-            GUILayout.Label(title, EditorStyles.miniLabel);
-            return scope;
-        }
-
-        private static void DrawGauge(float fraction) {
-            var rect = GUILayoutUtility.GetRect(10f, 6f, GUILayout.ExpandWidth(true));
-            rect.height = 4f;
-            EditorGUI.DrawRect(rect, gaugeBack);
-            if (fraction <= 0f) return;
-            rect.width = Mathf.Max(2f, rect.width * Mathf.Clamp01(fraction));
-            EditorGUI.DrawRect(rect, FuryPurple);
-        }
-
-        private void DrawSyncCard(float width) {
-            using (Card(width, "Sync budget")) {
-                if (analysis is Estimators.Result a && a.SyncedBits >= 0) {
-                    GUILayout.Label($"{a.SyncedBits} / {a.MaxBits} bits", valueStyle);
-                    DrawGauge((float)a.SyncedBits / Mathf.Max(1, a.MaxBits));
-                    var reclaimable = Math.Max(0, a.StrippableBits) + Math.Max(0, a.NarrowableInts) * 7;
-                    if (reclaimable > 0) {
-                        GUILayout.Label(new GUIContent($"-{reclaimable} bits reclaimable",
-                            "Strip unused synced parameters + narrow 0/1 Ints (Passes tab)."), deltaStyle);
-                    } else {
-                        GUILayout.Label("nothing to reclaim", miniWrapStyle);
-                    }
-                } else {
-                    GUILayout.Label("—", valueStyle);
-                    GUILayout.Label(analysis == null ? "press Analyze" : "no expression parameters", miniWrapStyle);
-                }
-                GUILayout.FlexibleSpace();
+        private VisualElement BenchmarkRow(BakeHistory.Record? stock, BakeHistory.Record? last, bool comparable) {
+            var canBenchmark = ModuleRegistry.IsOn(ProfilingModule.Instance);
+            var button = Ui.Tag("Benchmark", 26, 13);
+            button.tooltip = canBenchmark
+                ? "Runs your next bake with every Fury++ module off (the profiler stays on to measure) and records "
+                  + "the stock VRCFury time as the baseline."
+                : $"Turn on “{ProfilingModule.Instance?.DisplayName ?? "Profile every bake"}” in the Extras tab first.";
+            if (canBenchmark) {
+                Ui.Clickable(button, () => {
+                    BakeHistory.BenchmarkPending = true;
+                    Rebuild();
+                });
+            } else {
+                button.style.opacity = 0.5f;
             }
+            var note = stock.HasValue
+                ? comparable
+                    ? $"Baseline recorded {stock.Value.Date} on this avatar."
+                    : last.HasValue
+                        ? $"Baseline is from {AvatarLeaf(stock.Value.Avatar)}. Benchmark {AvatarLeaf(last.Value.Avatar)} to compare."
+                        : $"Baseline is from {AvatarLeaf(stock.Value.Avatar)}."
+                : "Benchmark runs one bake with every module off and records it as the baseline.";
+            var text = Ui.Text(note, 12, C.Dim);
+            text.style.flexShrink = 1;
+            return Ui.Row().With(10, button, text);
         }
 
-        private void DrawFxLayersCard(float width) {
-            using (Card(width, "FX layers")) {
-                var a = analysis;
-                GUILayout.Label(a?.FxLayers >= 0 ? a.Value.FxLayers.ToString() : "—", valueStyle);
-                var merged = DbtConsolidationPass.LastMergedLayers;
-                if (merged > 0) {
-                    GUILayout.Label(new GUIContent($"-{merged} merged last bake",
-                        "Direct-blendtree layers consolidated into one during the last bake."), deltaStyle);
-                } else if (a?.FxLayers > 1) {
-                    GUILayout.Label(new GUIContent("→ blendtree at bake",
-                        "Eligible toggle layers collapse into one direct-blendtree layer (Quality tab); "
-                        + "the merge count is measured per bake."), miniWrapStyle);
-                } else if (a == null) {
-                    GUILayout.Label("press Analyze", miniWrapStyle);
-                }
-                GUILayout.FlexibleSpace();
+        private VisualElement BenchmarkArmed() {
+            var row = Ui.Row();
+            row.style.backgroundColor = C.Card;
+            Ui.Pad(row, 8, 12);
+            Ui.Border(row, C.Line);
+            var text = Ui.Text("Benchmark armed: the next bake runs with every module off and records stock VRCFury's time.", 12);
+            text.style.flexShrink = 1;
+            return row.With(10,
+                new VisualElement { style = { width = 10, height = 10, backgroundColor = C.Orange, flexShrink = 0 } },
+                text, Ui.Spacer(),
+                Ui.Button("Cancel", "Disarm the benchmark.", () => {
+                    BakeHistory.BenchmarkPending = false;
+                    Rebuild();
+                }));
+        }
+
+        private VisualElement ProjectionCards() {
+            var cards = Ui.Row();
+            cards.style.alignItems = Align.Stretch;
+            cards.style.paddingLeft = cards.style.paddingRight = 16;
+            cards.style.paddingBottom = 16;
+
+            var a = analysis;
+            var sync = Card("Synced bits");
+            if (a is Estimators.Result result && result.SyncedBits >= 0) {
+                sync.With(6,
+                    Ui.Text($"{result.SyncedBits} / {result.MaxBits}", 22, C.Bright, FontStyle.BoldAndItalic),
+                    Ui.Bar(4, ((float)result.SyncedBits / Mathf.Max(1, result.MaxBits), C.Purple)));
+                var reclaimable = Math.Max(0, result.StrippableBits) + Math.Max(0, result.NarrowableInts) * 7;
+                sync.With(6, reclaimable > 0
+                    ? Mono(Ui.Text($"−{reclaimable} bits reclaimable", 11, C.Green))
+                    : Ui.Text("nothing to reclaim", 11, C.Dim));
+                if (reclaimable > 0) sync[sync.childCount - 1].tooltip = "Un-sync unused parameters and narrow 0/1 Ints (Parameters tab).";
+            } else {
+                sync.With(6, Ui.Text("—", 22, C.Bright, FontStyle.BoldAndItalic),
+                    Ui.Text(a == null ? "Pick an avatar and press Analyze." : "No expression parameters.", 11, C.Dim));
             }
-        }
 
-        private void DrawLastBakeCard(float width) {
-            using (Card(width, "Last bake")) {
-                if (lastBake is BakeHistory.Record last) {
-                    GUILayout.Label(new GUIContent(FormatMs(last.TotalMs), $"{AvatarLeaf(last.Avatar)} — {last.Date}"), valueStyle);
-                    if (stockBaseline is BakeHistory.Record stock && stock.Avatar == last.Avatar) {
-                        var saved = stock.TotalMs - last.TotalMs;
-                        GUILayout.Label(saved > 0
-                            ? new GUIContent($"-{FormatMs(saved)} vs stock",
-                                $"{FormatMs(last.TotalMs)} with FuryPlusPlus vs {FormatMs(stock.TotalMs)} stock, "
-                                + $"{stock.TotalMs / last.TotalMs:0.0}× faster. Baseline recorded {stock.Date}.")
-                            : new GUIContent("no gain vs stock",
-                                $"Stock baseline {FormatMs(stock.TotalMs)} ({stock.Date}). Bake times vary; "
-                                + "compare back-to-back bakes."),
-                            saved > 0 ? deltaStyle : miniWrapStyle);
-                    }
-                } else {
-                    GUILayout.Label("—", valueStyle);
-                    GUILayout.Label(stockBaseline is BakeHistory.Record stock
-                        ? new GUIContent("baseline recorded — bake to compare",
-                            $"Stock VRCFury: {FormatMs(stock.TotalMs)} on {AvatarLeaf(stock.Avatar)} ({stock.Date}). "
-                            + "The next normal bake becomes the FuryPlusPlus side of the comparison.")
-                        : new GUIContent("run a bake"), miniWrapStyle);
-                }
-                GUILayout.FlexibleSpace();
-                if (BakeHistory.BenchmarkPending) return;
-                var canBenchmark = ModuleRegistry.IsOn(ProfilingModule.Instance);
-                using (new EditorGUI.DisabledScope(!canBenchmark)) {
-                    if (GUILayout.Button(new GUIContent("Benchmark", canBenchmark
-                            ? "Runs your next bake with every FuryPlusPlus module off (the profiler stays on to "
-                              + "measure) and records the stock VRCFury time as the baseline."
-                            : "Needs the bake profiler installed and enabled (Extras tab)."),
-                            EditorStyles.miniButton)) {
-                        BakeHistory.BenchmarkPending = true;
-                    }
-                }
+            var layers = Card("FX layers");
+            layers.With(6, Ui.Text(a?.FxLayers >= 0 ? a.Value.FxLayers.ToString() : "—", 22, C.Bright, FontStyle.BoldAndItalic));
+            var merged = DbtConsolidationPass.LastMergedLayers;
+            if (merged > 0) {
+                layers.With(6, Mono(Ui.Text($"−{merged} {(merged == 1 ? "layer" : "layers")} merged last bake", 11, C.Green)));
+            } else if (a?.FxLayers > 1) {
+                var consolidation = DbtConsolidationModule.Instance;
+                layers.With(6, Ui.Text(ModuleRegistry.IsOn(consolidation)
+                    ? "Eligible layers merge into one blendtree at bake."
+                    : $"“{consolidation?.DisplayName}” (Quality tab) can combine eligible ones.", 11, C.Dim));
+            } else if (a == null) {
+                layers.With(6, Ui.Text("Pick an avatar and press Analyze.", 11, C.Dim));
             }
+            return cards.With(10, sync, layers);
         }
 
-        // ---- Bake breakdown ---------------------------------------------------------------
+        private static VisualElement Card(string title) {
+            var card = Ui.Column();
+            card.style.flexGrow = 1;
+            card.style.flexBasis = 0;
+            card.style.backgroundColor = C.Card;
+            Ui.Pad(card, 10, 12);
+            Ui.Border(card, C.Line, radius: 3);
+            card.Add(Ui.Eyebrow(title));
+            return card;
+        }
+
+        // ---- Bake breakdown -----------------------------------------------------------------
 
         private struct PhaseRow {
             internal string Name;
@@ -497,75 +413,108 @@ namespace FuryPlusPlus {
             internal double Max => Math.Max(NewMs, StockMs);
         }
 
-        private static string CategoryOf(string phase) {
-            foreach (var (match, category) in CategoryMap) {
-                if (phase.IndexOf(match, StringComparison.OrdinalIgnoreCase) >= 0) return category;
-            }
-            return "Other passes";
-        }
-
-        private void DrawBakeBreakdown() {
+        private VisualElement BreakdownSection() {
+            var last = BakeHistory.LastBake;
+            var stock = BakeHistory.StockBaseline;
             // The baseline overlays when it is for the same avatar as the last bake, or is the only record.
-            var stockUsable = stockBaseline.HasValue
-                              && (!lastBake.HasValue || stockBaseline.Value.Avatar == lastBake.Value.Avatar);
-            var newPhases = lastBake.HasValue ? lastPhases : new List<(string Name, double Ms)>();
-            var basePhases = stockUsable ? stockPhases : new List<(string Name, double Ms)>();
-            if (newPhases.Count == 0 && basePhases.Count == 0) return;
+            var stockUsable = stock.HasValue && (!last.HasValue || stock.Value.Avatar == last.Value.Avatar);
+            var newPhases = last.HasValue ? BakeHistory.LastPhases() : new List<(string Name, double Ms)>();
+            var basePhases = stockUsable ? BakeHistory.StockPhases() : new List<(string Name, double Ms)>();
+            if (newPhases.Count == 0 && basePhases.Count == 0) return null;
 
-            var open = SessionState.GetBool(BreakdownKey, false);
-            var nowOpen = EditorGUILayout.Foldout(open,
-                newPhases.Count > 0 ? "Last bake breakdown" : "Benchmark breakdown", true);
-            if (nowOpen != open) SessionState.SetBool(BreakdownKey, nowOpen);
-            if (!nowOpen) return;
+            var section = Ui.Column();
+            section.style.paddingLeft = section.style.paddingRight = 16;
+            section.style.paddingBottom = 16;
+
+            var open = SessionState.GetBool(BreakdownKey, true);
+            var toggle = Ui.Row().With(6,
+                Ui.Text(open ? "▾" : "▸", 12, C.Dim),
+                Ui.Text("Where the time went", 12, C.Ink, FontStyle.Bold));
+            Ui.Clickable(toggle, () => {
+                SessionState.SetBool(BreakdownKey, !open);
+                Rebuild();
+            });
+            section.Add(Ui.Row().With(12, toggle, Ui.Spacer(), Legend(C.Orange, "VRCFury"), Legend(C.Purple, "Fury++")));
+            if (!open) return section;
 
             var rows = MergePhases(newPhases, basePhases);
             // The recorder keeps phases down to 1 ms; only show the ones worth reading.
             rows.RemoveAll(row => row.Max < 25.0);
-            if (rows.Count == 0) return;
-
             var compare = newPhases.Count > 0 && basePhases.Count > 0;
             if (compare) {
                 // Show wins only. Phases the baseline never measured have nothing to compare with,
-                // and slower phases are usually work a module moved elsewhere; the totals in the
-                // header and the console report carry the full picture. The 1.005 tolerance keeps
-                // jitter-level ties visible as "unchanged" whichever way they fell.
+                // and slower phases are usually work a module moved elsewhere; the totals above and
+                // the console report carry the full picture. The 1.005 tolerance keeps jitter-level
+                // ties visible as "unchanged" whichever way they fell.
                 var wins = rows.Where(row => row.StockMs >= 0 && (row.NewMs < 0 || row.NewMs < row.StockMs * 1.005)).ToList();
                 if (wins.Count > 0) rows = wins;
                 else compare = false;
             }
+            if (rows.Count == 0) return section;
+            if (compare) {
+                var note = Ui.Text("Phases Fury++ sped up. Full report: Extras → Print last bake report.", 11, C.Dim);
+                note.style.marginTop = 4;
+                section.Add(note);
+            }
 
             var scale = rows.Max(row => row.Max);
             foreach (var group in rows.GroupBy(row => CategoryOf(row.Name)).OrderByDescending(g => g.Sum(row => row.Max))) {
-                var headerRect = EditorGUILayout.BeginHorizontal();
-                if (Event.current.type == EventType.Repaint) EditorGUI.DrawRect(headerRect, bandTint);
-                GUILayout.Space(2);
-                GUILayout.Label(group.Key, EditorStyles.miniBoldLabel);
-                GUILayout.FlexibleSpace();
-                EditorGUILayout.EndHorizontal();
-                var odd = false;
-                foreach (var row in group.OrderByDescending(r => r.Max)) {
-                    DrawPhaseRow(row, scale, compare, odd);
-                    odd = !odd;
-                }
-                EditorGUILayout.Space(3);
+                var band = Ui.Eyebrow(group.Key);
+                band.style.backgroundColor = new Color(0.19f, 0.19f, 0.19f);
+                Ui.Pad(band, 3, 6);
+                section.With(6, band);
+                foreach (var row in group.OrderByDescending(r => r.Max)) section.Add(PhaseLine(row, scale, compare));
             }
+            return section;
+        }
 
-            using (new EditorGUILayout.HorizontalScope()) {
-                GUILayout.Space(4);
-                LegendSwatch(StockOrange, !stockBaseline.HasValue
-                    ? new GUIContent("VRCFury (Benchmark to record)",
-                        "Press Benchmark: one bake runs without FuryPlusPlus and its phase times overlay here in orange.")
-                    : !stockUsable
-                        ? new GUIContent($"VRCFury (baseline: {AvatarLeaf(stockBaseline.Value.Avatar)})",
-                            "The baseline was recorded on a different avatar. Press Benchmark to record this one.")
-                        : new GUIContent("VRCFury"));
-                GUILayout.Space(12);
-                LegendSwatch(FuryPurple, newPhases.Count > 0
-                    ? new GUIContent("Fury++")
-                    : new GUIContent("Fury++ (bake to record)", "Run a normal bake to overlay its phase times in purple."));
-                GUILayout.FlexibleSpace();
-                GUILayout.Label("Full report: Extras → Log last profile report.", EditorStyles.miniLabel);
+        private static VisualElement Legend(Color color, string name) {
+            return Ui.Row().With(5, new VisualElement { style = { width = 8, height = 8, backgroundColor = color } },
+                Ui.Text(name, 11, C.Dim));
+        }
+
+        private static VisualElement PhaseLine(PhaseRow row, double scale, bool compare) {
+            var line = Ui.Row();
+            Ui.Pad(line, 4, 6);
+            // Square-root scale keeps small phases visible while preserving order.
+            float? Fraction(double ms) => ms > 0 ? Mathf.Sqrt(Mathf.Clamp01((float)(ms / scale))) : (float?)null;
+            var bar = Ui.Bar(6, (Fraction(row.StockMs), C.Orange), (Fraction(row.NewMs), C.Purple));
+            bar.style.flexGrow = 0;
+            bar.style.width = 76;
+            var name = Mono(Ui.Text(row.Name, 11));
+            name.style.flexGrow = 1;
+            name.style.flexShrink = 1;
+            name.style.overflow = Overflow.Hidden;
+            name.style.whiteSpace = WhiteSpace.NoWrap;
+            name.style.textOverflow = TextOverflow.Ellipsis;
+            name.tooltip = row.Name;
+            line.With(8, bar, name);
+
+            if (!compare || row.StockMs < 0) {
+                line.With(8, Value(FormatMs(row.NewMs >= 0 ? row.NewMs : row.StockMs), C.Dim, 120));
+                return line;
             }
+            line.With(8, Value(FormatMs(row.StockMs), C.Red, 52), Value("→", new Color(0.54f, 0.54f, 0.54f), 14));
+            if (row.NewMs < 0) {
+                line.With(4, Value("skipped", C.Green, 112));
+            } else {
+                var percent = (1 - row.NewMs / row.StockMs) * 100;
+                line.With(4, Math.Abs(percent) < 0.5
+                    ? Value($"{FormatMs(row.NewMs)} unchanged", C.Dim, 112)
+                    : percent > 0
+                        ? Value($"{FormatMs(row.NewMs)} −{percent:0}%", C.Green, 112)
+                        : Value($"{FormatMs(row.NewMs)} +{-percent:0}%", C.Red, 112));
+            }
+            return line;
+        }
+
+        private static Label Value(string text, Color color, float width) {
+            var label = Mono(Ui.Text(text, 11, color));
+            label.style.width = width;
+            label.style.flexShrink = 0;
+            label.style.unityTextAlign = TextAnchor.MiddleRight;
+            label.style.whiteSpace = WhiteSpace.NoWrap;
+            return label;
         }
 
         private static List<PhaseRow> MergePhases(List<(string Name, double Ms)> newPhases,
@@ -585,75 +534,284 @@ namespace FuryPlusPlus {
             return rows;
         }
 
-        private void DrawPhaseRow(PhaseRow row, double scale, bool compare, bool odd) {
-            var rowRect = EditorGUILayout.BeginHorizontal();
-            if (odd && Event.current.type == EventType.Repaint) EditorGUI.DrawRect(rowRect, zebraTint);
-            GUILayout.Space(16);
-            var bar = GUILayoutUtility.GetRect(64f, 14f, GUILayout.Width(64f));
-            bar.y += 5f;
-            bar.height = 5f;
-            EditorGUI.DrawRect(bar, gaugeBack);
-            if (scale > 0) {
-                DrawBar(bar, row.StockMs, scale, StockOrange);
-                DrawBar(bar, row.NewMs, scale, FuryPurple);
+        private static string CategoryOf(string phase) {
+            foreach (var (match, category) in CategoryMap) {
+                if (phase.IndexOf(match, StringComparison.OrdinalIgnoreCase) >= 0) return category;
             }
-            GUILayout.Space(6);
-            GUILayout.Label(row.Name, EditorStyles.miniLabel);
-            GUILayout.FlexibleSpace();
+            return "Other passes";
+        }
 
-            if (!compare) {
-                GUILayout.Label(FormatMs(row.NewMs >= 0 ? row.NewMs : row.StockMs), miniRightStyle, GUILayout.Width(120f));
-            } else if (row.StockMs < 0) {
-                GUILayout.Label(GUIContent.none, redRightStyle, GUILayout.Width(52f));
-                GUILayout.Label(GUIContent.none, EditorStyles.centeredGreyMiniLabel, GUILayout.Width(16f));
-                GUILayout.Label(FormatMs(row.NewMs), miniRightStyle, GUILayout.Width(120f));
-            } else {
-                GUILayout.Label(new GUIContent(FormatMs(row.StockMs), "stock VRCFury"), redRightStyle, GUILayout.Width(52f));
-                GUILayout.Label("→", EditorStyles.centeredGreyMiniLabel, GUILayout.Width(16f));
-                if (row.NewMs < 0) {
-                    GUILayout.Label(new GUIContent("skipped", "This phase does not run with FuryPlusPlus."),
-                        greenRightStyle, GUILayout.Width(120f));
-                } else {
-                    DrawSpeedDelta(row.NewMs, row.StockMs);
+        // ---- Modules ------------------------------------------------------------------------
+
+        private VisualElement TabStrip(out Tab current) {
+            var index = Mathf.Clamp(SessionState.GetInt(TabKey, 0), 0, Tabs.Length - 1);
+            current = Tabs[index];
+            var band = Ui.Column();
+            band.style.backgroundColor = C.Raised;
+            Ui.Border(band, C.Line, bottom: false, sides: false);
+            band.style.paddingTop = 12;
+            band.style.paddingBottom = 6;
+            band.style.paddingLeft = band.style.paddingRight = 16;
+
+            var strip = Ui.Row();
+            for (var i = 0; i < Tabs.Length; i++) {
+                var tabIndex = i;
+                var active = i == index;
+                var tag = Ui.Tag(Tabs[i].Title, 28, 14, active ? C.Tag : C.Idle, active ? C.Orange : new Color(0.72f, 0.72f, 0.72f));
+                tag.style.marginRight = 2;
+                Ui.Clickable(tag, () => {
+                    SessionState.SetInt(TabKey, tabIndex);
+                    Rebuild();
+                });
+                strip.Add(tag);
+            }
+            return band.With(8, strip, Ui.Text(current.Note, 12, C.Dim));
+        }
+
+        private VisualElement ModuleList(Tab tab) {
+            var list = Ui.Column();
+            list.style.paddingTop = 12;
+            list.style.paddingBottom = 16;
+            list.style.paddingLeft = list.style.paddingRight = 16;
+
+            var groups = ModuleRegistry.All
+                .Where(module => module.Kind == tab.Kind)
+                .GroupBy(module => module.SettingsGroup ?? "Other")
+                .OrderBy(group => GroupRank(tab, group.Key)); // stable: unlisted groups keep registry order
+            foreach (var group in groups) {
+                var section = Ui.Column();
+                section.Add(Ui.Heading(group.Key));
+                foreach (var module in group) section.Add(ModuleRow(module));
+                list.With(14, section);
+            }
+            if (tab.Kind == ModuleKind.Cosmetic) list.With(14, Diagnostics());
+            return list;
+        }
+
+        private static int GroupRank(Tab tab, string title) {
+            var index = Array.IndexOf(tab.GroupOrder, title);
+            if (index >= 0) return index;
+            return title == "Other" ? int.MaxValue : tab.GroupOrder.Length;
+        }
+
+        private VisualElement ModuleRow(Module module) {
+            var status = ModuleRegistry.GetStatus(module);
+            var installed = status.State == ModuleState.Installed;
+            var container = Ui.Column();
+
+            var line = Ui.Row();
+            line.style.alignItems = Align.FlexStart;
+            var toggle = ToggleRow(module.DisplayName, module.Description, Settings.GetModulePref(module), installed, 16, 13,
+                () => Settings.SetModuleEnabled(module, !Settings.GetModulePref(module)),
+                module.Experimental ? Badge("Experimental", C.Yellow, "Off by default; may change between releases.") : null,
+                module.Details);
+            toggle.style.flexGrow = 1;
+            line.Add(toggle);
+            if (!installed) {
+                var vrcfury = Bootstrap.Compat?.PackageVersion;
+                switch (status.State) {
+                    case ModuleState.NotInstalled:
+                        line.Add(Badge("Inactive", C.Yellow, "Fury++ is off or hasn't started yet."));
+                        break;
+                    case ModuleState.Blocked:
+                        line.Add(Badge("Blocked", C.Yellow, status.Message));
+                        break;
+                    default:
+                        line.Add(Badge("VRCFury changed", C.Red,
+                            $"Turned off: VRCFury {vrcfury} changed code this module patches. ({status.Message})"));
+                        break;
                 }
+            } else if (GainChip(module) is var chip && chip.HasValue && Settings.GetModulePref(module)) {
+                var label = Mono(Ui.Text(chip.Value.Text, 11, C.Green, FontStyle.Bold));
+                label.tooltip = chip.Value.Tooltip;
+                label.style.marginTop = 8;
+                label.style.flexShrink = 0;
+                label.style.whiteSpace = WhiteSpace.NoWrap;
+                line.Add(label);
             }
-            EditorGUILayout.EndHorizontal();
-        }
+            container.Add(line);
 
-        /** Square-root scale keeps small phases visible while preserving order; exact numbers are in the columns. */
-        private static void DrawBar(Rect rect, double ms, double scale, Color color) {
-            if (ms <= 0) return;
-            rect.width = Mathf.Max(2f, rect.width * Mathf.Sqrt(Mathf.Clamp01((float)(ms / scale))));
-            EditorGUI.DrawRect(rect, color);
-        }
-
-        private static void LegendSwatch(Color color, GUIContent label) {
-            var rect = GUILayoutUtility.GetRect(8f, 14f, GUILayout.Width(8f));
-            rect.y += 3f;
-            rect.height = 8f;
-            EditorGUI.DrawRect(rect, color);
-            GUILayout.Space(4);
-            GUILayout.Label(label, EditorStyles.miniLabel);
-        }
-
-        private void DrawSpeedDelta(double newMs, double stockMs) {
-            GUIContent content;
-            GUIStyle style;
-            var percent = stockMs > 0 ? (1 - newMs / stockMs) * 100 : 0;
-            if (stockMs <= 0) {
-                content = new GUIContent(FormatMs(newMs));
-                style = miniRightStyle;
-            } else if (Math.Abs(percent) < 0.5) {
-                content = new GUIContent($"{FormatMs(newMs)} (unchanged)", "Within run-to-run jitter of the stock baseline.");
-                style = miniRightStyle;
-            } else if (newMs < stockMs) {
-                content = new GUIContent($"{FormatMs(newMs)} ({percent:0}% faster)", $"-{FormatMs(stockMs - newMs)} vs stock VRCFury");
-                style = greenRightStyle;
-            } else {
-                content = new GUIContent($"{FormatMs(newMs)} ({-percent:0}% slower)", "Bake times vary run to run; small phases jitter.");
-                style = redRightStyle;
+            var optionsAvailable = installed && Settings.GetModulePref(module);
+            foreach (var option in module.Options) {
+                var row = ToggleRow(option.Label, option.Description, module.IsOn(option), optionsAvailable, 13, 12,
+                    () => Settings.SetOptionEnabled(module, option, !module.IsOn(option)));
+                row.style.marginLeft = 21;
+                container.Add(row);
             }
-            GUILayout.Label(content, style, GUILayout.Width(120f));
+            foreach (var option in module.ListOptions) container.Add(ListField(module, option, optionsAvailable));
+            if (installed && module.Actions.Count > 0) {
+                var actions = Ui.Row();
+                actions.style.marginLeft = 27;
+                actions.style.marginTop = 2;
+                actions.style.marginBottom = 4;
+                foreach (var (label, tooltip, run) in module.Actions) actions.With(8, Ui.Button(label, tooltip, run));
+                container.Add(actions);
+            }
+            return container;
+        }
+
+        /** A whole-row toggle: slanted checkbox, title and the description underneath. */
+        private VisualElement ToggleRow(string title, string description, bool on, bool available, float box, float size,
+            Action flip, VisualElement badge = null, string details = null) {
+            var row = Ui.Row();
+            row.style.alignItems = Align.FlexStart;
+            Ui.Pad(row, size >= 13 ? 7 : 4, 6);
+            row.style.marginLeft = row.style.marginRight = -6;
+            row.style.borderTopLeftRadius = row.style.borderTopRightRadius =
+                row.style.borderBottomLeftRadius = row.style.borderBottomRightRadius = 3;
+            // Large rows print the description inline, so their tooltip carries the details instead.
+            row.tooltip = size >= 13 ? details : description;
+
+            var check = new SlantCheck(box) { On = on, Available = available };
+            check.style.marginTop = 1;
+            var text = Ui.Column();
+            text.style.flexShrink = 1;
+            var titleRow = Ui.Row().With(8, Ui.Text(title, size, available ? C.Ink : C.Dim, size >= 13 ? FontStyle.Bold : FontStyle.Normal));
+            if (badge != null) {
+                badge.style.marginTop = 0;
+                titleRow.With(8, badge);
+            }
+            text.Add(titleRow);
+            if (!string.IsNullOrEmpty(description) && size >= 13) text.With(1, Ui.Text(description, 12, C.Dim));
+            row.With(10, check, text);
+
+            if (available) {
+                Ui.Clickable(row, () => {
+                    flip();
+                    Rebuild();
+                }, C.Hover);
+            }
+            return row;
+        }
+
+        private VisualElement ListField(Module module, ModuleListOption option, bool available) {
+            var field = new TextField { isDelayed = true, value = Settings.GetListOption(module, option), tooltip = option.Description };
+            field.style.flexGrow = 1;
+            field.style.marginLeft = field.style.marginRight = 0;
+            field.SetEnabled(available);
+            field.RegisterValueChangedCallback(change => Settings.SetListOption(module, option, change.newValue));
+            var row = Ui.Row().With(8, Ui.Text(option.Label, 12, C.Dim), field);
+            row.style.marginLeft = 27;
+            row.style.marginTop = 2;
+            row.style.marginBottom = 4;
+            return row;
+        }
+
+        private static VisualElement Badge(string text, Color color, string tooltip) {
+            var badge = Mono(Ui.Text(text.ToUpperInvariant(), 10, color));
+            badge.tooltip = tooltip ?? "";
+            badge.style.marginTop = 8;
+            badge.style.flexShrink = 0;
+            badge.style.letterSpacing = 0.6f;
+            Ui.Pad(badge, 0, 4);
+            Ui.Border(badge, new Color(color.r * 0.45f, color.g * 0.45f, color.b * 0.45f), radius: 2);
+            return badge;
+        }
+
+        private VisualElement Diagnostics() {
+            var section = Ui.Column();
+            section.Add(Ui.Heading("Diagnostics"));
+            section.Add(ToggleRow("Detailed profiling",
+                "Times VRCFury's hottest methods on every bake. Takes effect now; turning it off takes effect "
+                + "after the next script reload.",
+                Settings.DetailedProfiling, true, 16, 13, () => {
+                    Settings.DetailedProfiling = !Settings.DetailedProfiling;
+                    if (Settings.DetailedProfiling) ProfilePatches.EnsureDetailedTargetsInstalled();
+                }));
+            var actions = Ui.Row().With(8, Ui.Button("Print last bake report",
+                "Prints the most recent bake report to the Console.", FuryPlusPlusProfilerApi.LogLastReport));
+            section.With(6, actions);
+            return section;
+        }
+
+        /** A module's stats must never break the window. */
+        private (string Text, string Tooltip)? GainChip(Module module) {
+            try {
+                return module.ReportGain(analysis);
+            } catch {
+                return null;
+            }
+        }
+
+        // ---- Footer -------------------------------------------------------------------------
+
+        private VisualElement Footer() {
+            var footer = Ui.Column();
+            footer.style.flexShrink = 0;
+            footer.style.backgroundColor = C.Raised;
+            Ui.Pad(footer, 10, 16);
+            Ui.Border(footer, C.Line, bottom: false, sides: false);
+
+            var allowed = Settings.OnlineChecks == true;
+            var checks = ToggleRow("GitHub checks",
+                "Once per Unity session, check for Fury++ updates and VRCFury versions known to break Fury++. GitHub "
+                + "sees your IP address; no avatar data or version information is sent.",
+                allowed, true, 13, 12, () => {
+                    Settings.OnlineChecks = !allowed;
+                    if (!allowed) OnlineChecks.CheckNow();
+                });
+            checks.style.flexShrink = 0;
+            var status = Ui.Text(OnlineChecks.Status, 12, C.Dim);
+            status.style.flexShrink = 1;
+            var online = Ui.Row().With(10, checks, status, Ui.Spacer());
+            var newer = OnlineChecks.NewerRelease;
+            if (newer != null) {
+                online.With(8, Ui.Button("Release notes", $"Open the Fury++ {newer} release page.",
+                    () => Application.OpenURL(OnlineChecks.ReleasesUrl + "/tag/v" + newer)));
+            }
+            var checkNow = Ui.Button("Check now", "Checks GitHub now. Doesn't change the GitHub checks setting.", OnlineChecks.CheckNow);
+            checkNow.SetEnabled(!OnlineChecks.IsChecking);
+            online.With(8, checkNow);
+
+            var credit = Ui.Text("Fury++ by VividNightmare", 11, C.PurpleInk);
+            credit.tooltip = "https://github.com/VividNightmareUnleashed";
+            Ui.Clickable(credit, () => Application.OpenURL("https://github.com/VividNightmareUnleashed"));
+
+            var actions = Ui.Row().With(8,
+                Ui.Button("Reset to defaults",
+                    "Turns every module and option back to its default and clears your parameter lists.", () => {
+                    Settings.RestoreRecommended();
+                    if (Bootstrap.Compat == null) Bootstrap.Initialize();
+                    Rebuild();
+                }),
+                Ui.Button("Turn all modules off",
+                    "Turns every module off, so you can turn them back on one at a time. The Optimizations switch "
+                    + "stays on. This includes “Profile every bake”, so Benchmark needs that back on.", () => {
+                    Settings.DisableAllModules();
+                    Rebuild();
+                }),
+                Ui.Spacer(), credit);
+            actions.style.flexWrap = Wrap.Wrap;
+            return footer.With(8, online, actions);
+        }
+
+        // ---- Formatting ---------------------------------------------------------------------
+
+        private static T Mono<T>(T label) where T : VisualElement {
+            var font = MonoFont();
+            if (font != null) label.style.unityFont = font;
+            return label;
+        }
+
+        private static Font monoFont;
+        private static bool monoFontLoaded;
+
+        /** The OS monospace font, or null to keep the Editor font. */
+        private static Font MonoFont() {
+            if (monoFontLoaded) return monoFont;
+            monoFontLoaded = true;
+            try {
+                if (Font.GetOSInstalledFontNames().Contains(MonoFontName)) monoFont = Font.CreateDynamicFontFromOSFont(MonoFontName, 12);
+            } catch {
+                monoFont = null;
+            }
+            return monoFont;
+        }
+
+        private static AvatarDescriptor RestoreTarget() {
+            var raw = SessionState.GetString(TargetKey, "");
+            if (string.IsNullOrEmpty(raw) || !GlobalObjectId.TryParse(raw, out var id)) return null;
+            return GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as AvatarDescriptor;
         }
 
         private static string FormatMs(double ms) {

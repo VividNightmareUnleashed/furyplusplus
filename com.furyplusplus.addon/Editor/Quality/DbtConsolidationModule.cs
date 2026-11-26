@@ -20,12 +20,12 @@ namespace FuryPlusPlus {
      */
     internal sealed class DbtConsolidationModule : Module<DbtConsolidationModule> {
         internal override string Id => "dbtConsolidation";
-        internal override string DisplayName => "Consolidate blendtree layers";
+        internal override string DisplayName => "Merge blendtree layers";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Animator layers";
         internal override string Description =>
-            "Merges VRCFury's separate single-state direct-blendtree FX layers into one, " +
-            "cutting per-frame animator layer overhead.";
+            "Merges VRCFury's single-state direct-blendtree FX layers into one, cutting per-frame " +
+            "animator layer cost.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             DbtConsolidationPass.Resolve();
@@ -37,7 +37,7 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
             DbtConsolidationPass.LastMergedLayers > 0
-                ? ($"-{DbtConsolidationPass.LastMergedLayers} layers last bake", DbtConsolidationPass.LastStats)
+                ? ($"−{Count(DbtConsolidationPass.LastMergedLayers, "layer")} merged last bake", DbtConsolidationPass.LastStats)
                 : ((string, string)?)null;
     }
 

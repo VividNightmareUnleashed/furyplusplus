@@ -12,11 +12,12 @@ namespace FuryPlusPlus {
      */
     internal sealed class ArmaturePhysboneIndexModule : Module<ArmaturePhysboneIndexModule> {
         internal override string Id => "armaturePhysboneIndex";
-        internal override string DisplayName => "Armature PhysBone index";
+        internal override string DisplayName => "Index PhysBones";
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "Armature & links";
         internal override string Description =>
-            "Snapshots the avatar's PhysBones once per phase instead of re-scanning the hierarchy per move.";
+            "Lists the avatar's PhysBones once per phase instead of re-scanning the hierarchy for " +
+            "each move.";
 
         /** PhysBones keyed by the instance id of their root transform. */
         [ThreadStatic] private static Dictionary<int, List<Component>> active;

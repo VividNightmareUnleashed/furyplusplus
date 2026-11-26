@@ -16,12 +16,13 @@ namespace FuryPlusPlus {
     internal sealed class ProgressPumpModule : Module<ProgressPumpModule> {
 
         internal override string Id => "progressPump";
-        internal override string DisplayName => "Animate progress bar during long phases";
+        internal override string DisplayName => "Keep the progress bar moving";
         internal override ModuleKind Kind => ModuleKind.Cosmetic;
         internal override string SettingsGroup => "Editor visuals";
         internal override string Description =>
-            "Repaints the progress window from inside VRCFury's long phases (at most 20 times a "
-            + "second) so the bar keeps moving.";
+            "Repaints VRCFury's progress window during its long phases so the bar keeps moving.";
+        internal override string Details =>
+            "At most 20 repaints a second.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             ProgressPumpPatch.Install(harmony, compat);

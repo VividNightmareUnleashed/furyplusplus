@@ -14,11 +14,12 @@ namespace FuryPlusPlus {
      */
     internal sealed class ArmatureDestroyIndexModule : Module<ArmatureDestroyIndexModule> {
         internal override string Id => "armatureDestroyIndex";
-        internal override string DisplayName => "Armature destroy index";
+        internal override string DisplayName => "Index dynamics for cleanup";
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "Armature & links";
         internal override string Description =>
-            "Snapshots dynamics components once per phase instead of re-scanning per pruned object.";
+            "Lists dynamics components once per phase instead of re-scanning for each removed " +
+            "object.";
 
         private sealed class IndexedComponent {
             internal int Order;

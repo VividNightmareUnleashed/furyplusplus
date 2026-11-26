@@ -12,14 +12,23 @@ code base is much smaller. Bake output is unchanged.
 - **Blocklist:** VRCFury releases that break Fury++ without changing the patched code can
   be listed in `blocklist.json`. Fury++ turns its optimizations off for them after the next
   script reload. Editor visuals and profiling keep working.
+- **Settings window:** rebuilt in UI Toolkit with a new look: VRCFury's slanted black tags and
+  orange, Fury++ purple for measured results, and whole-row toggles with each module's
+  description. Experimental modules carry a badge instead of a marker in their name.
+- **Module names and text:** modules are named for what they do ("Merge blendtree layers",
+  "Skip upload-only passes in play mode") and their descriptions are shorter, with the
+  longer detail in the tooltip. Your settings carry over. The Passes tab is now Parameters,
+  and "Log last profile report" is now "Print last bake report".
+- **Status line:** VRCFury versions older than the tested release no longer claim to be the
+  tested version. Modules turned off by a VRCFury change say so, and say what changed.
 - **Online checks:** one consent now covers the blocklist and the update check, at most
   once per Unity session.
 - **Updates:** the in-Editor installer is gone. Fury++ tells you when a new release is out
   and links its release notes; update through the Creator Companion.
 - **Fixes:**
-  - Batched armature skin rewrite: a failure while committing bone rewrites no longer breaks
+  - Batch skin rewrites: a failure while committing bone rewrites no longer breaks
     the build or leaves bones unrewritten. The remaining rewrites go back to VRCFury.
-  - Fast blendshape bake: a failure partway through can no longer leave a mesh half
+  - Speed up Blendshape Optimizer: a failure partway through can no longer leave a mesh half
     rewritten before VRCFury takes over.
   - Mobile builds now stop with an explanation when the desktop version was uploaded
     without Fury++ and this build would change the sync layout. Desktop uploads also record

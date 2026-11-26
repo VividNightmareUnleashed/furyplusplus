@@ -31,28 +31,28 @@ namespace FuryPlusPlus {
      */
     internal sealed class CompressorSub8Module : Module<CompressorSub8Module> {
         internal static readonly ModuleListOption PrecisionList = new ModuleListOption(
-            "precisionList", "Precision list (float params to 4-bit pack)",
-            "Semicolon-separated wildcard patterns of float parameters to pack in pairs at " +
-            "4-bit precision. 16 steps is visible on radials — list only params where that's " +
-            "acceptable.");
+            "precisionList", "Precision list (floats to pack at 4 bits)",
+            "Wildcard patterns separated by semicolons. 16 steps are visible on radials, so list " +
+            "only parameters where that's fine.");
 
         private static readonly ModuleListOption[] AllListOptions = { PrecisionList };
 
         internal override string Id => "compressorSub8";
-        internal override string DisplayName => "Compressor: 4-bit float pairs (opt-in list)";
+        internal override string DisplayName => "Pack listed floats at 4-bit precision";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Parameter compressor (sync bits)";
         internal override string Description =>
-            "Packs pairs of listed float parameters into one int sync lane at 4-bit precision " +
-            "each (16 steps — visible on radials, so list only params where that's acceptable). " +
-            "Inert until the precision list below is filled. Quest uploads of the same avatar " +
-            "need FuryPlusPlus with the same list.";
+            "Packs pairs of the float parameters you list into one synced int, at 4-bit precision " +
+            "(16 steps) each. Does nothing until you add patterns below.";
+        internal override string Details =>
+            "16 steps are visible on radials, so list only parameters where that's fine. " +
+            "Android/Quest uploads of the same avatar need Fury++ with the same list.";
 
         internal override IReadOnlyList<ModuleListOption> ListOptions => AllListOptions;
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             return CompressorScope.ReportedSub8Pairs > 0
-                ? ($"{CompressorScope.ReportedSub8Pairs} float pairs → 4 bits last bake", CompressorScope.Sub8Stats)
+                ? ($"{Count(CompressorScope.ReportedSub8Pairs, "float pair")} → 4 bits last bake", CompressorScope.Sub8Stats)
                 : ((string, string)?)null;
         }
 

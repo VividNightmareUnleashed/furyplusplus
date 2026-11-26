@@ -8,14 +8,16 @@ namespace FuryPlusPlus {
      */
     internal sealed class CompressorLanePackingModule : Module<CompressorLanePackingModule> {
         internal override string Id => "compressorLanePacking";
-        internal override string DisplayName => "Compressor: pack bools into idle int lanes";
+        internal override string DisplayName => "Pack bools into spare int slots";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Parameter compressor (sync bits)";
         internal override string Description =>
-            "When the parameter compressor engages (over 256 sync bits), trailing bools ride " +
-            "the already-paid-for idle int lanes, cutting batches per sync. If you also upload " +
-            "a Quest version of the same avatar, FuryPlusPlus must be installed with the same " +
-            "settings for that upload too (the build fails closed if it detects a mismatch).";
+            "When the compressor engages (over 256 sync bits), leftover bools ride in int slots " +
+            "that already sync, so each sync needs fewer batches. Android/Quest uploads of the " +
+            "same avatar need Fury++ with the same settings.";
+        internal override string Details =>
+            "The build stops with an error if it finds that the PC and Android/Quest settings " +
+            "differ.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             CompressorScope.EnsureInstalled(harmony);
@@ -28,7 +30,7 @@ namespace FuryPlusPlus {
             var before = CompressorScope.ReportedStockBatches;
             var after = CompressorScope.ReportedPackedBatches;
             return before > after && after > 0
-                ? ($"sync rounds {before} → {after} last bake", CompressorScope.LanePackingStats)
+                ? ($"batches per sync {before} → {after} last bake", CompressorScope.LanePackingStats)
                 : ((string, string)?)null;
         }
     }

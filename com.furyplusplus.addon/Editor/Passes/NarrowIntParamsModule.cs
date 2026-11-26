@@ -15,13 +15,14 @@ namespace FuryPlusPlus {
      */
     internal sealed class NarrowIntParamsModule : Module<NarrowIntParamsModule> {
         internal override string Id => "narrowIntParams";
-        internal override string DisplayName => "Narrow 0/1 Int parameters to Bool";
+        internal override string DisplayName => "Narrow 0/1 Ints to Bools";
         internal override ModuleKind Kind => ModuleKind.Pass;
         internal override string SettingsGroup => "Synced parameters";
         internal override string Description =>
-            "Synced Ints that only ever hold 0/1 become Bools (7 bits saved each). " +
-            "Only the expression parameter changes; VRChat casts it into the animator. " +
-            "Shares the keep-list of \"Strip unused synced parameters\".";
+            "Synced Ints that only ever hold 0 or 1 become Bools, saving 7 bits each. Uses the " +
+            "keep-list of \"Strip unused synced parameters\".";
+        internal override string Details =>
+            "Only the expression parameter changes; VRChat casts it into the animator.";
 
         // Shares the strip pass's reflection surface.
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
@@ -33,11 +34,11 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             if (analysis?.NarrowableInts > 0) {
-                return ($"-{analysis.Value.NarrowableInts * 7} sync bits",
-                    $"{analysis.Value.NarrowableInts} 0/1 Int parameter(s) narrowable to Bool (7 bits each).");
+                return ($"−{analysis.Value.NarrowableInts * 7} sync bits",
+                    $"{Count(analysis.Value.NarrowableInts, "0/1 Int parameter")} can become Bools (7 bits each).");
             }
             return NarrowIntParamsPass.LastBits > 0
-                ? ($"-{NarrowIntParamsPass.LastBits} sync bits last bake", NarrowIntParamsPass.LastStats)
+                ? ($"−{NarrowIntParamsPass.LastBits} sync bits last bake", NarrowIntParamsPass.LastStats)
                 : ((string, string)?)null;
         }
     }

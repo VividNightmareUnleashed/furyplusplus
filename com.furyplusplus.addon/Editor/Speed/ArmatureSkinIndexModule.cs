@@ -11,11 +11,12 @@ namespace FuryPlusPlus {
      */
     internal sealed class ArmatureSkinIndexModule : Module<ArmatureSkinIndexModule> {
         internal override string Id => "armatureSkinIndex";
-        internal override string DisplayName => "Batched armature skin rewrite";
+        internal override string DisplayName => "Batch skin rewrites";
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "Armature & links";
         internal override string Description =>
-            "Commits Armature Link's bone and bindpose rewrites once per skin instead of once per bone.";
+            "Applies Armature Link's bone and bindpose rewrites once per mesh instead of once per " +
+            "bone.";
 
         private sealed class Rewrite {
             internal Transform From;

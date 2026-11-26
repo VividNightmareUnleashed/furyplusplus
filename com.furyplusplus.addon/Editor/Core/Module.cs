@@ -20,8 +20,13 @@ namespace FuryPlusPlus {
         internal abstract string Id { get; }
         internal abstract string DisplayName { get; }
         internal abstract ModuleKind Kind { get; }
+        /** One or two sentences, shown under the module's name. */
         internal virtual string Description => "";
+        /** Longer detail for the row's tooltip, or null. */
+        internal virtual string Details => null;
         internal virtual bool DefaultEnabled => true;
+        /** Shown with an Experimental badge; such modules default off. */
+        internal virtual bool Experimental => false;
         /** Group title inside the module's settings tab; null lands in "Other". */
         internal virtual string SettingsGroup => null;
 
@@ -58,10 +63,15 @@ namespace FuryPlusPlus {
          */
         internal virtual (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) => null;
 
-        /** Extra controls under the settings row while the module is installed. */
-        internal virtual void DrawExtraSettings() { }
+        /** Buttons shown under the settings row while the module is installed. */
+        internal virtual IReadOnlyList<(string Label, string Tooltip, Action Run)> Actions =>
+            Array.Empty<(string, string, Action)>();
 
         protected static string N(int value) => value.ToString("N0", CultureInfo.InvariantCulture);
+
+        /** "1 clip", "3 clips". */
+        protected static string Count(int value, string noun, string plural = null) =>
+            N(value) + " " + (value == 1 ? noun : plural ?? noun + "s");
     }
 
     /** A module with a registry-created singleton, reachable from its patch classes as TSelf.Instance. */

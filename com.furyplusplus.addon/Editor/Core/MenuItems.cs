@@ -7,7 +7,7 @@ namespace FuryPlusPlus {
             SettingsWindow.Open();
         }
 
-        [UnityEditor.MenuItem(Root + "Log last profile report", priority = 20)]
+        [UnityEditor.MenuItem(Root + "Print last bake report", priority = 20)]
         private static void LogLastReport() {
             FuryPlusPlusProfilerApi.LogLastReport();
         }

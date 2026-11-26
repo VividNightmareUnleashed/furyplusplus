@@ -11,13 +11,13 @@ namespace FuryPlusPlus {
      */
     internal sealed class FullScopeDbtModule : Module<FullScopeDbtModule> {
         internal override string Id => "fullScopeDbt";
-        internal override string DisplayName => "Optimize user FX layers into blendtrees";
+        internal override string DisplayName => "Convert your own FX layers to blendtrees";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Animator layers";
         internal override string Description =>
-            "Extends VRCFury's layer-to-blendtree pass to hand-authored FX layers (same effect " +
-            "as adding its Direct Tree Optimizer component). Layers failing any of VRCFury's " +
-            "safety checks stay untouched.";
+            "Applies VRCFury's layer-to-blendtree conversion to hand-made FX layers too, like " +
+            "adding a Direct Tree Optimizer component. Layers that fail any of VRCFury's safety " +
+            "checks stay as they are.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             AvatarPipelineCompat.DemandFullScopeDbt();

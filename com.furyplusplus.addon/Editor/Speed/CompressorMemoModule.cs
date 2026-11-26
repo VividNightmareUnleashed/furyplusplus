@@ -13,10 +13,11 @@ namespace FuryPlusPlus {
      */
     internal sealed class CompressorMemoModule : Module<CompressorMemoModule> {
         internal override string Id => "compressorMemo";
-        internal override string DisplayName => "Parameter compressor memoization";
+        internal override string DisplayName => "Cache compressor menu walks";
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "Controllers & animation";
-        internal override string Description => "Caches the compressor's repeated menu walks within one solve.";
+        internal override string Description =>
+            "Caches the compressor's repeated menu walks within one solve.";
 
         private sealed class Context {
             internal Dictionary<string, ControlType> MenuMap;

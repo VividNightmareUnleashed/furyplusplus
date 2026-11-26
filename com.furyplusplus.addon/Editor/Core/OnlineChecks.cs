@@ -76,14 +76,14 @@ namespace FuryPlusPlus {
             if (IsChecking) return;
             var pending = request = new CancellationTokenSource();
             SessionState.SetBool(CheckedKey, true);
-            Status = "Checking GitHub...";
+            Status = "Checking GitHub…";
             // The two checks are independent: a missing blocklist must not hide an update, or vice versa.
             string updates, blocklist;
             try {
                 try {
                     var newer = FindNewerRelease(await GetText(ListingUrl, 1024 * 1024, pending.Token), Versions.FuryPlusPlus);
                     SessionState.SetString(NewerReleaseKey, newer ?? "");
-                    updates = newer == null ? "Fury++ is up to date." : $"Fury++ {newer} is available.";
+                    updates = newer == null ? "Fury++ is up to date." : $"Fury++ {newer} is available in the Creator Companion.";
                     if (newer != null) Log.Info($"Fury++ {newer} is available. Update it from the VRChat Creator Companion.");
                 } catch (Exception e) when (!(e is OperationCanceledException)) {
                     updates = "Could not check for updates: " + e.Message;

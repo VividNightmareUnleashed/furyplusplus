@@ -17,14 +17,15 @@ namespace FuryPlusPlus {
      */
     internal sealed class PlayModeNoDiskSaveModule : Module<PlayModeNoDiskSaveModule> {
         internal override string Id => "playModeNoDiskSave";
-        internal override string DisplayName => "Play mode: skip disk serialization (⚗️EXPERIMENTAL)";
+        internal override string DisplayName => "Keep play-mode bakes in memory";
+        internal override bool Experimental => true;
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override string SettingsGroup => "Play-mode iteration";
         internal override bool DefaultEnabled => false;
         internal override string Description =>
-            "Skips writing baked assets to disk for play-mode test builds (uploads are never " +
-            "affected), removing the serialization tail from play iteration. Experimental: a " +
-            "script recompile while playing loses the in-memory bake (exit and re-enter play).";
+            "Play-mode bakes skip writing their assets to disk; uploads are never affected. A " +
+            "script recompile while playing loses the bake, so exit and re-enter play mode after " +
+            "one.";
 
         private static string lastStats;
         private static int lastSkippedWrites;
@@ -58,7 +59,7 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             return lastSkippedWrites > 0
-                ? ($"{N(lastSkippedWrites)} disk writes skipped last bake", lastStats)
+                ? ($"{Count(lastSkippedWrites, "disk write")} skipped last bake", lastStats)
                 : ((string, string)?)null;
         }
 

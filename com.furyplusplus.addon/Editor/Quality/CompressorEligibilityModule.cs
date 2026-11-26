@@ -13,20 +13,21 @@ namespace FuryPlusPlus {
      */
     internal sealed class CompressorEligibilityModule : Module<CompressorEligibilityModule> {
         internal static readonly ModuleListOption ExtraList = new ModuleListOption(
-            "extraList", "Extra compressible params",
-            "Semicolon-separated wildcard patterns of synced parameters to add to the " +
-            "compressor's eligible set. List params you know change rarely.");
+            "extraList", "Extra compressible parameters",
+            "Wildcard patterns separated by semicolons. List parameters you know change rarely.");
 
         private static readonly ModuleListOption[] AllListOptions = { ExtraList };
 
         internal override string Id => "compressorEligibility";
-        internal override string DisplayName => "Compressor: extra eligible params (opt-in list)";
+        internal override string DisplayName => "Compress listed parameters";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Parameter compressor (sync bits)";
         internal override string Description =>
-            "Adds listed synced parameters to the compressor's eligible set (params stock " +
-            "won't compress because no menu control drives them). Inert until the list below " +
-            "is filled. Menu-button params and Add-driven params are excluded automatically.";
+            "Lets the compressor take the synced parameters you list, including ones VRCFury " +
+            "skips because no menu control drives them. Does nothing until you add patterns " +
+            "below.";
+        internal override string Details =>
+            "Menu-button parameters and parameters driven by Add are left out automatically.";
 
         internal override IReadOnlyList<ModuleListOption> ListOptions => AllListOptions;
 
@@ -35,7 +36,7 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             return CompressorScope.ReportedEligibilityAdded > 0
-                ? ($"+{CompressorScope.ReportedEligibilityAdded} params compressed last bake",
+                ? ($"+{Count(CompressorScope.ReportedEligibilityAdded, "parameter")} compressed last bake",
                     CompressorScope.EligibilityStats)
                 : ((string, string)?)null;
         }

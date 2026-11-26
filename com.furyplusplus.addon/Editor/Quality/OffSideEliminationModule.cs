@@ -15,12 +15,12 @@ namespace FuryPlusPlus {
      */
     internal sealed class OffSideEliminationModule : Module<OffSideEliminationModule> {
         internal override string Id => "offSideElimination";
-        internal override string DisplayName => "One-sided blendtree toggles";
+        internal override string DisplayName => "Make toggles one-sided";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Animator layers";
         internal override string Description =>
-            "Converts blendtree toggles whose off state only writes resting values to the " +
-            "one-sided form — no per-frame writes while the toggle is off.";
+            "Blendtree toggles whose off state only writes resting values switch to the one-sided " +
+            "form, so they write nothing per frame while off.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) =>
             OffSideEliminationPatch.Install(harmony);
@@ -30,7 +30,7 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
             OffSideEliminationPatch.LastUpgraded > 0
-                ? ($"{OffSideEliminationPatch.LastUpgraded} toggles one-sided last bake",
+                ? ($"{Count(OffSideEliminationPatch.LastUpgraded, "toggle")} made one-sided last bake",
                     OffSideEliminationPatch.LastStats)
                 : ((string, string)?)null;
     }

@@ -16,15 +16,17 @@ namespace FuryPlusPlus {
      */
     internal sealed class ToggleSeparateLocalModule : Module<ToggleSeparateLocalModule> {
         internal override string Id => "toggleSeparateLocal";
-        internal override string DisplayName => "Separate-local toggles → blendtree";
+        internal override string DisplayName => "Convert separate-local toggles to blendtrees";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Animator layers";
         internal override bool DefaultEnabled => false;
         internal override string Description =>
-            "Converts 'Separate Local State' toggles (Off / On Local / On Remote with instant " +
-            "transitions and static motions) into a direct-blendtree branch selected by IsLocal, " +
-            "removing one animator layer per toggle. On/off changes stay instant and per-client " +
-            "content is unchanged.";
+            "Turns 'Separate Local State' toggles into a blendtree branch picked by IsLocal, " +
+            "removing one layer per toggle. Toggles still switch instantly and each client sees " +
+            "the same content as before.";
+        internal override string Details =>
+            "Matches toggles with Off, On Local and On Remote states, instant transitions and " +
+            "static motions.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             ToggleTreeCompat.DemandCore();
@@ -37,7 +39,7 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
             ToggleSeparateLocalPass.LastConverted > 0
-                ? ($"{ToggleSeparateLocalPass.LastConverted} toggles → blendtree last bake",
+                ? ($"{Count(ToggleSeparateLocalPass.LastConverted, "toggle")} → blendtree last bake",
                     ToggleSeparateLocalPass.LastStats)
                 : ((string, string)?)null;
     }

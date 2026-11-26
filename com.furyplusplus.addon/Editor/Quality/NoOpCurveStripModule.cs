@@ -20,8 +20,8 @@ namespace FuryPlusPlus {
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Animation clips";
         internal override string Description =>
-            "Removes curves that only ever write a property's resting value — fewer " +
-            "always-evaluated writes after blendtree conversion, smaller clips.";
+            "Removes curves that only ever write a property's resting value, so clips are smaller " +
+            "and fewer writes run every frame after blendtree conversion.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             NoOpCurveStripPass.Resolve();
@@ -33,7 +33,7 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
             NoOpCurveStripPass.LastStrippedCurves > 0
-                ? ($"{N(NoOpCurveStripPass.LastStrippedCurves)} curves stripped last bake",
+                ? ($"{Count(NoOpCurveStripPass.LastStrippedCurves, "curve")} stripped last bake",
                     NoOpCurveStripPass.LastStats)
                 : ((string, string)?)null;
     }

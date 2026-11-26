@@ -19,14 +19,15 @@ namespace FuryPlusPlus {
      */
     internal sealed class CompressorSolverModule : Module<CompressorSolverModule> {
         internal override string Id => "compressorSolver";
-        internal override string DisplayName => "Compressor: exhaustive solver";
+        internal override string DisplayName => "Find the fewest sync batches";
         internal override ModuleKind Kind => ModuleKind.Quality;
         internal override string SettingsGroup => "Parameter compressor (sync bits)";
         internal override string Description =>
-            "Searches every compressor option-set and slot-count combination instead of " +
-            "VRCFury's greedy walk, minimizing batches per sync (= sync delay) under the bit " +
-            "limit. Desktop-only; Quest builds inherit the result through VRCFury's own " +
-            "alignment file. Falls back to the stock solver on any error.";
+            "Tries every compressor layout instead of VRCFury's greedy pick, for the fewest " +
+            "batches per sync (less sync delay) within the bit limit.";
+        internal override string Details =>
+            "Runs on PC builds only; Android/Quest builds reuse the result through VRCFury's own " +
+            "alignment file.";
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             CompressorScope.EnsureInstalled(harmony);
@@ -42,7 +43,7 @@ namespace FuryPlusPlus {
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             return CompressorScope.ReportedSolverBatches > 0
-                ? ($"{CompressorScope.ReportedSolverBatches} batches per sync last bake", CompressorScope.SolverStats)
+                ? ($"{Count(CompressorScope.ReportedSolverBatches, "batch", "batches")} per sync last bake", CompressorScope.SolverStats)
                 : ((string, string)?)null;
         }
     }

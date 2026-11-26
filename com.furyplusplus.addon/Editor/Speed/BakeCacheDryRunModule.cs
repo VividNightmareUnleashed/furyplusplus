@@ -13,14 +13,17 @@ namespace FuryPlusPlus {
      */
     internal sealed class BakeCacheDryRunModule : Module<BakeCacheDryRunModule> {
         internal override string Id => "bakeCacheDryRun";
-        internal override string DisplayName => "Bake cache dry-run telemetry (⚗️EXPERIMENTAL)";
+        internal override string DisplayName => "Log what a bake cache would skip";
+        internal override bool Experimental => true;
         internal override ModuleKind Kind => ModuleKind.Speed;
         internal override bool DefaultEnabled => false;
         internal override string SettingsGroup => "Play-mode iteration";
         internal override string Description =>
-            "Changes nothing. Logs, for each play-mode bake, whether a bake cache could have skipped " +
-            "it and how much time that would have saved. Checks both the whole preprocessor chain " +
-            "(can hit on Modular Avatar avatars) and VRCFury's main build.";
+            "Changes nothing. After each play-mode bake, logs whether a bake cache could have " +
+            "skipped it and how much time that would have saved.";
+        internal override string Details =>
+            "Checks both the whole preprocessor chain (which can hit on Modular Avatar avatars) " +
+            "and VRCFury's main build.";
 
         [Serializable]
         private class CacheRecord {
@@ -60,7 +63,7 @@ namespace FuryPlusPlus {
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             var (hits, misses) = RunMainLedger.Tally ?? ChainLedger.Tally ?? (0, 0);
             return hits + misses > 0
-                ? ($"would hit {hits}/{hits + misses} bakes",
+                ? ($"would skip {hits} of {Count(hits + misses, "bake")}",
                     "How often an incremental bake cache could have skipped the bake.")
                 : ((string, string)?)null;
         }
