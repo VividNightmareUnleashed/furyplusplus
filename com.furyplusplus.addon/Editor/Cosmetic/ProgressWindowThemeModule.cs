@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEditor;
 using UnityEngine;
@@ -9,159 +8,176 @@ using UnityEngine.UIElements;
 
 namespace FuryPlusPlus {
     /**
-     * Themes VRCFury's build progress window and shows Fury++'s state in it. Cosmetic, so it
-     * also runs on blocked VRCFury versions, where its warning is the point. Any styling error
-     * leaves the stock window for the rest of the session.
+     * Replaces the content of VRCFury's build progress window with FuryProgressView and shows
+     * Fury++'s state in it. Cosmetic, so it also runs on blocked VRCFury versions, where its
+     * warning is the point. Any error brings back the stock window for the rest of the session.
      */
     internal sealed class ProgressWindowThemeModule : Module<ProgressWindowThemeModule> {
-        internal static readonly ModuleOption LiveTimings = new ModuleOption(
-            "liveTimings", "Show live phase timings", true,
-            "Adds the running VRCFury phase and its elapsed time to the badge.");
-
         internal static readonly ModuleOption LiquidBar = new ModuleOption(
             "liquidBar", "Liquid progress fill", true,
             "Animates the progress bar as liquid with waves and sparkles. Off: a flat accent " +
             "color.");
 
-        private static readonly ModuleOption[] AllOptions = { LiquidBar, LiveTimings };
+        private static readonly ModuleOption[] AllOptions = { LiquidBar };
 
         internal override string Id => "progressWindowTheme";
-        internal override string DisplayName => "Theme the progress window";
+        internal override string DisplayName => "Use the Fury++ progress window";
         internal override ModuleKind Kind => ModuleKind.Cosmetic;
         internal override string SettingsGroup => "Editor visuals";
         internal override string Description =>
-            "Themes VRCFury's build progress window and shows Fury++'s status there, including a " +
-            "warning when optimizations are off.";
+            "Replaces VRCFury's build progress window with one that lists the bake's phases as " +
+            "they run, with a spinner and live time on the running step. Warns there when " +
+            "optimizations are off.";
+        internal override string Details =>
+            "VRCFury's bake blocks the Editor, so the window updates whenever VRCFury reports " +
+            "progress, and mid-phase too with \"Keep the progress bar moving\" on.";
 
         internal override IReadOnlyList<ModuleOption> Options => AllOptions;
 
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
-            ProgressWindowThemePatch.Install(harmony);
+            ProgressWindowThemePatch.Install(harmony, compat);
         }
     }
 
     internal static class ProgressWindowThemePatch {
-        private static readonly Color Accent = new Color(0.72f, 0.30f, 1f);
-        private static readonly Color WarnBg = new Color(0.36f, 0.29f, 0f);
-        private static readonly Color WarnText = new Color(1f, 0.84f, 0.31f);
-
-        private static readonly ConditionalWeakTable<EditorWindow, Label> Badges =
-            new ConditionalWeakTable<EditorWindow, Label>();
-        private static readonly ConditionalWeakTable<EditorWindow, LiquidFillElement> Liquids =
-            new ConditionalWeakTable<EditorWindow, LiquidFillElement>();
-
         private static bool brokenThisSession;
+        /** The open window's model and view; null between bakes. */
+        private static BakeProgress progress;
+        private static FuryProgressView view;
+        private static WeakReference<EditorWindow> viewWindow;
 
-        // Taken once per bake in CreatePostfix; ProgressPostfix runs for every phase.
-        private static int activeCountSnapshot;
-        private static bool liveTimingsSnapshot;
-
-        internal static void Install(Harmony harmony) {
+        internal static void Install(Harmony harmony, VrcfuryCompat compat) {
             ProgressWindowCompat.EnsureResolved();
             harmony.Patch(
                 ReflectionUtils.Demand(ProgressWindowCompat.Create, "VRCFProgressWindow.Create()"),
-                postfix: new HarmonyMethod(typeof(ProgressWindowThemePatch), nameof(CreatePostfix)));
+                postfix: Hook(nameof(CreatePostfix)));
+            // A prefix: Progress() ends by repainting, which must already show the new step.
             harmony.Patch(
                 ReflectionUtils.Demand(ProgressWindowCompat.Progress, "VRCFProgressWindow.Progress(float, string)"),
-                postfix: new HarmonyMethod(typeof(ProgressWindowThemePatch), nameof(ProgressPostfix)));
+                prefix: Hook(nameof(ProgressPrefix)));
+            // Optional: without it, phases are guessed from service names.
+            if (ProgressWindowCompat.ActionGetPriority != null) {
+                harmony.Patch(compat.ActionCall, prefix: Hook(nameof(ActionPrefix)));
+            }
         }
+
+        private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(ProgressWindowThemePatch), name);
 
         /** __result is object: the window type is internal to VRCFury. */
         private static void CreatePostfix(object __result) {
+            progress = null;
+            view = null;
+            viewWindow = null;
             if (brokenThisSession) return;
             var module = ProgressWindowThemeModule.Instance;
             // With the master switch off the window still says so; otherwise honor this module's toggle.
             if (!ModuleRegistry.IsOn(module) && Settings.MasterEnabled) return;
-            liveTimingsSnapshot = module != null && module.IsOn(ProgressWindowThemeModule.LiveTimings);
 
             try {
-                if (!(__result is EditorWindow window)) return;
-                var root = window.rootVisualElement;
-                if (root == null) return;
-
-                var (text, warn) = Status();
-                var frame = warn ? WarnText : Accent;
-                root.style.borderTopWidth = root.style.borderBottomWidth =
-                    root.style.borderLeftWidth = root.style.borderRightWidth = 2;
-                root.style.borderTopColor = root.style.borderBottomColor =
-                    root.style.borderLeftColor = root.style.borderRightColor = frame;
-
-                // Unity sizes the fill to the progress fraction, so the liquid clips to it for free.
-                var fill = root.Q(className: "unity-progress-bar__progress");
-                if (fill != null && !warn) {
-                    if (module != null && module.IsOn(ProgressWindowThemeModule.LiquidBar)) {
-                        fill.style.backgroundColor = LiquidFillElement.BaseColor;
-                        fill.style.overflow = Overflow.Hidden;
-                        var liquid = new LiquidFillElement();
-                        fill.Add(liquid);
-                        Liquids.Remove(window);
-                        Liquids.Add(window, liquid);
-                        ProgressPumpPatch.RegisterWindow(window);
-                    } else {
-                        fill.style.backgroundColor = Accent;
-                    }
-                }
-
-                var badge = new Label(text) {
-                    style = {
-                        unityTextAlign = TextAnchor.MiddleCenter,
-                        fontSize = 10,
-                        paddingTop = 3, paddingBottom = 3, paddingLeft = 6, paddingRight = 6,
-                        whiteSpace = WhiteSpace.Normal,
-                        color = warn ? WarnText : Accent,
-                    }
-                };
-                if (warn) {
-                    badge.style.backgroundColor = WarnBg;
-                    badge.style.unityFontStyleAndWeight = FontStyle.Bold;
-                }
-                root.Add(badge);
-
-                if (!warn) {
-                    Badges.Remove(window);
-                    Badges.Add(window, badge);
-                }
+                if (!(__result is EditorWindow window) || window.rootVisualElement == null) return;
+                var (warning, subtitle) = Status();
+                var thresholds = BakeProgress.PhaseDefinitions
+                    .Select(phase => phase.StartsAt == null ? null : ProgressWindowCompat.FeatureOrderValue(phase.StartsAt))
+                    .ToArray();
+                var model = new BakeProgress(thresholds, ProgressWindowCompat.ActionGetPriority != null);
+                var liquid = warning == null && module != null && module.IsOn(ProgressWindowThemeModule.LiquidBar);
+                var title = Application.isPlaying ? "Building for play mode" : "Building avatar";
+                var newView = new FuryProgressView(model, title, subtitle, warning, liquid);
+                newView.Attach(window.rootVisualElement);
+                // Same spot as VRCFury's own window: centered on the Editor, 100 px below its top.
+                // Reading window.position back is no use here: right after ShowPopup() Unity reports
+                // (0, 0) until the next frame, and writing that back pins the window top-left.
+                var main = EditorGUIUtility.GetMainWindowPosition();
+                window.position = new Rect(main.xMin + (main.width - FuryProgressView.Width) * 0.5f, main.yMin + 100,
+                    FuryProgressView.Width, newView.Height);
+                progress = model;
+                view = newView;
+                viewWindow = new WeakReference<EditorWindow>(window);
+                ProgressPumpPatch.RegisterWindow(window, newView.Tick);
             } catch (Exception e) {
-                brokenThisSession = true;
-                Log.Warn("Progress window theme disabled: " + e.Message);
+                Disable(e);
             }
         }
 
-        private static (string Text, bool Warn) Status() {
+        /** (warning or null, the status line under the title). */
+        private static (string Warning, string Subtitle) Status() {
             var compat = Bootstrap.Compat;
-            if (!Settings.MasterEnabled) return ("FuryPlusPlus disabled (master switch).", true);
-            if (compat == null) return ("FuryPlusPlus inactive: " + (Bootstrap.DisabledReason ?? "not initialized"), true);
-            if (compat.BlockReason != null) return ("FuryPlusPlus optimizations off: " + compat.BlockReason, true);
-            activeCountSnapshot = ModuleRegistry.All.Count(ModuleRegistry.IsOn);
-            return (BadgeText(null), false);
+            var version = "VRCFury " + (compat?.PackageVersion ?? VrcfuryCompat.LoadedPackageVersion() ?? "");
+            if (!Settings.MasterEnabled) {
+                return ("Fury++ is off. This bake uses stock VRCFury.", version + " · Fury++ off");
+            }
+            if (compat == null) {
+                return ("Fury++ is inactive: " + (Bootstrap.DisabledReason ?? "it has not started yet."),
+                    version + " · Fury++ inactive");
+            }
+            if (compat.BlockReason != null) {
+                return ($"Optimizations are off for {version}. {compat.BlockReason} This bake uses stock VRCFury.",
+                    version + " · optimizations off");
+            }
+            if (BakeHistory.BenchmarkPending) return (null, version + " · benchmark, modules off");
+            var on = ModuleRegistry.All.Count(ModuleRegistry.IsOn);
+            return (null, $"{version} · {on} {(on == 1 ? "module" : "modules")} on");
         }
 
-        private static string BadgeText((string Key, double ElapsedMs)? current) {
-            var text = $"FuryPlusPlus — {activeCountSnapshot} modules active";
-            return current == null ? text : $"{text}  •  {current.Value.Key} {current.Value.ElapsedMs:F0} ms";
+        /** The open window, or null (and the view dropped) once VRCFury closed it. */
+        private static EditorWindow LiveWindow() {
+            if (viewWindow != null && viewWindow.TryGetTarget(out var window) && window != null) return window;
+            progress = null;
+            view = null;
+            viewWindow = null;
+            return null;
         }
 
-        private static void ProgressPostfix(object __instance) {
-            if (brokenThisSession) return;
+        private static void ProgressPrefix(object __instance, float __0, string __1) {
+            if (view == null) return;
             try {
-                if (!(__instance is EditorWindow window)) return;
-                // A synchronous bake blocks the editor scheduler, so each Progress() call
-                // advances the liquid animation instead.
-                if (Liquids.TryGetValue(window, out var liquid)) liquid.MarkDirtyRepaint();
-                if (liveTimingsSnapshot && Badges.TryGetValue(window, out var badge)) {
-                    badge.text = BadgeText(ProfilePatches.CurrentAction());
+                var window = LiveWindow();
+                if (window == null || !ReferenceEquals(window, __instance)) return;
+                progress.Report(__0, __1, System.Diagnostics.Stopwatch.GetTimestamp());
+                view.Sync();
+                view.Tick();
+            } catch (Exception e) {
+                Disable(e);
+            }
+        }
+
+        /** Phases follow VRCFury's FeatureOrder; the first action of a new phase moves the window on. */
+        private static void ActionPrefix(object __instance) {
+            if (view == null) return;
+            try {
+                var ordinal = ProgressWindowCompat.PriorityOf(__instance);
+                if (!ordinal.HasValue || !progress.EnterPhaseAt(ordinal.Value, System.Diagnostics.Stopwatch.GetTimestamp())) return;
+                var window = LiveWindow();
+                if (window == null) return;
+                view.Sync();
+                view.Tick();
+                // VRCFury already repainted for this action, under the old phase.
+                if (RenderTexture.active == null && ProgressWindowCompat.RepaintImmediately != null) {
+                    ProgressWindowCompat.RepaintImmediately.Invoke(window, null);
                 }
             } catch (Exception e) {
-                brokenThisSession = true;
-                Log.Warn("Progress window theme disabled: " + e.Message);
+                Disable(e);
             }
+        }
+
+        private static void Disable(Exception e) {
+            brokenThisSession = true;
+            try {
+                view?.Detach();
+            } catch {
+                // the window may already be gone
+            }
+            progress = null;
+            view = null;
+            viewWindow = null;
+            Log.Warn("Progress window theme disabled: " + e.Message);
         }
     }
 
     /**
      * The liquid fill: UI Toolkit mesh drawing inside the stock progress fill. Motion runs on
      * wall-clock time; the editor scheduler repaints it while the editor is responsive and
-     * ProgressPostfix (plus ProgressPump) during a bake. A draw error degrades it to a flat
+     * FuryProgressView.Tick during a bake. A draw error degrades it to a flat
      * gradient for good.
      */
     internal sealed class LiquidFillElement : VisualElement {

@@ -21,7 +21,6 @@ namespace FuryPlusPlus {
         private const string TabKey = "FuryPlusPlus.SettingsTab";
         private const string BreakdownKey = "FuryPlusPlus.BakeBreakdown";
         private const string TargetKey = "FuryPlusPlus.AnalyzeTarget";
-        private const string MonoFontName = "Consolas";
 
         private sealed class Tab {
             internal ModuleKind Kind;
@@ -82,6 +81,7 @@ namespace FuryPlusPlus {
         }
 
         private void CreateGUI() {
+            titleContent = new GUIContent("FuryPlusPlus", TabIcon());
             if (estimateTarget == null && !autoPickedTarget) {
                 autoPickedTarget = true;
                 estimateTarget = RestoreTarget() ?? FindObjectOfType<AvatarDescriptor>();
@@ -148,22 +148,20 @@ namespace FuryPlusPlus {
             var header = Ui.Row();
             header.style.backgroundColor = C.Raised;
             header.style.flexShrink = 0;
-            Ui.Pad(header, 14, 16);
+            Ui.Pad(header, 16, 16);
             Ui.Border(header, C.Line, top: false, sides: false);
 
             var brand = new SlantPlate(C.Tag, 11) { style = { height = 34, flexShrink = 0 } };
-            brand.Add(Ui.Text("FURY", 24, C.Orange, FontStyle.BoldAndItalic));
-            brand.Add(Ui.Text("++", 24, C.PurpleInk, FontStyle.BoldAndItalic));
+            brand.Add(Ui.Text("FURY", 26, C.Orange, FontStyle.BoldAndItalic));
+            brand.Add(Ui.Text("++", 26, C.PurpleInk, FontStyle.BoldAndItalic));
 
             var compat = Bootstrap.Compat;
-            var identity = Ui.Column().With(2,
-                Ui.Text("Faster, leaner VRCFury bakes", 13, C.Ink, FontStyle.Bold),
-                Mono(Ui.Text($"{Versions.FuryPlusPlus} · VRCFury {compat?.PackageVersion ?? "not loaded"}", 11, C.Dim)));
+            var identity = Mono(Ui.Text($"{Versions.FuryPlusPlus} · VRCFury {compat?.PackageVersion ?? "not loaded"}", 11, C.Dim));
             identity.style.flexShrink = 1;
 
             header.With(14, brand, identity, Ui.Spacer());
             header.Add(Ui.Text("Optimizations", 12, C.Dim));
-            header.With(8, MasterSwitch());
+            header.With(14, MasterSwitch());
             return header;
         }
 
@@ -171,7 +169,7 @@ namespace FuryPlusPlus {
             var on = Settings.MasterEnabled;
             var plate = new SlantPlate(on ? C.Orange : C.Well, 26 / 3f) {
                 tooltip = "Master switch for every module.",
-                style = { height = 26, flexShrink = 0, marginLeft = 8 },
+                style = { height = 26, flexShrink = 0 },
             };
             var knob = new VisualElement { style = { width = 10, height = 10, backgroundColor = on ? C.Tag : new Color(0.42f, 0.42f, 0.42f) } };
             var label = Ui.Text(on ? "ON" : "OFF", 14, on ? C.Tag : C.Dim, FontStyle.BoldAndItalic);
@@ -188,41 +186,44 @@ namespace FuryPlusPlus {
         private VisualElement StatusLine() {
             var compat = Bootstrap.Compat;
             string text;
-            Color mark;
+            Color color;
+            var shape = StatusMark.Shape.Dash;
             var warning = false;
             if (!Settings.MasterEnabled) {
                 text = "Fury++ is off. Avatars bake with stock VRCFury.";
-                mark = C.Dim;
+                color = C.Dim;
             } else if (compat == null) {
                 text = Bootstrap.DisabledReason == null
                     ? "Fury++ hasn't started yet."
                     : "Fury++ is inactive: " + Bootstrap.DisabledReason;
-                mark = C.Dim;
+                color = C.Dim;
             } else if (compat.BlockReason != null) {
                 text = $"Optimizations are off for VRCFury {compat.PackageVersion}. {compat.BlockReason} "
                        + "Avatars bake with stock VRCFury.";
-                mark = C.Yellow;
+                color = C.Yellow;
+                shape = StatusMark.Shape.Alert;
                 warning = true;
             } else if (compat.IsNewerThanTested) {
                 text = $"VRCFury {compat.PackageVersion} is newer than {Versions.TestedVrcfury}, the last version tested. "
                        + "Modules whose VRCFury code changed turn themselves off.";
-                mark = C.PurpleInk;
+                color = C.PurpleInk;
+                shape = StatusMark.Shape.Alert;
             } else {
                 text = compat.IsTestedVersion
-                    ? $"Running with VRCFury {compat.PackageVersion}, the version this release was tested with."
+                    ? $"Running with VRCFury {compat.PackageVersion}."
                     : $"Running with VRCFury {compat.PackageVersion} (tested up to {Versions.TestedVrcfury}).";
-                mark = C.Green;
+                color = C.Green;
+                shape = StatusMark.Shape.Check;
             }
 
             var line = Ui.Row();
             line.style.flexShrink = 0;
             line.style.backgroundColor = warning ? C.WarnGround : C.Strip;
-            Ui.Pad(line, 8, 16);
+            Ui.Pad(line, 9, 16);
             Ui.Border(line, C.Line, top: false, sides: false);
-            var dot = new VisualElement { style = { width = 8, height = 8, backgroundColor = mark, flexShrink = 0 } };
-            var label = Ui.Text(text, 12, warning ? C.WarnInk : C.Ink);
+            var label = Ui.Text(text, 13, warning ? C.WarnInk : C.Ink);
             label.style.flexShrink = 1;
-            line.With(8, dot, label, Ui.Spacer());
+            line.With(8, new StatusMark(shape, color), label, Ui.Spacer());
 
             var installed = ModuleRegistry.All.Count(ModuleRegistry.IsActive);
             if (compat != null) line.With(8, Mono(Ui.Text($"{installed}/{ModuleRegistry.All.Length} modules", 11, C.Dim)));
@@ -272,7 +273,7 @@ namespace FuryPlusPlus {
             var headline = Ui.Row();
             headline.style.alignItems = Align.FlexEnd;
             headline.style.flexWrap = Wrap.Wrap;
-            var big = Ui.Text(last.HasValue ? FormatMs(last.Value.TotalMs) : "—", 40, C.Bright, FontStyle.BoldAndItalic);
+            var big = Ui.Text(last.HasValue ? FormatMs(last.Value.TotalMs) : "—", 46, C.Bright, FontStyle.Bold);
             if (last.HasValue) big.tooltip = $"{AvatarLeaf(last.Value.Avatar)} · {last.Value.Date}";
             headline.Add(big);
             if (comparable) {
@@ -286,13 +287,12 @@ namespace FuryPlusPlus {
             } else if (!last.HasValue) {
                 headline.With(12, Ui.Text(stock.HasValue ? "Baseline recorded. Bake to compare." : "Enter play mode or upload to time a bake.", 12, C.Dim));
             }
-            section.With(10, headline);
+            section.With(12, headline);
 
             if (comparable) {
                 var max = Math.Max(stock.Value.TotalMs, last.Value.TotalMs);
-                section.With(10,
-                    ComparisonRow("VRCFury", stock.Value.TotalMs, max, C.Orange, C.Red),
-                    ComparisonRow("Fury++", last.Value.TotalMs, max, C.Purple, C.Green));
+                section.With(12, ComparisonRow("VRCFury", stock.Value.TotalMs, max, C.Orange, C.Red));
+                section.With(6, ComparisonRow("Fury++", last.Value.TotalMs, max, C.Purple, C.Green));
             }
 
             section.With(12, BakeHistory.BenchmarkPending ? BenchmarkArmed() : BenchmarkRow(stock, last, comparable));
@@ -301,13 +301,11 @@ namespace FuryPlusPlus {
 
         private static VisualElement ComparisonRow(string name, double ms, double max, Color bar, Color ink) {
             var label = Ui.Text(name, 12, C.Dim);
-            label.style.width = 60;
+            label.style.width = 64;
             var value = Mono(Ui.Text(FormatMs(ms), 12, ink));
-            value.style.width = 60;
+            value.style.width = 56;
             value.style.unityTextAlign = TextAnchor.MiddleRight;
-            var row = Ui.Row().With(10, label, Ui.Bar(8, ((float)(ms / max), bar)), value);
-            row.style.marginBottom = 4;
-            return row;
+            return Ui.Row().With(10, label, Ui.Bar(8, ((float)(ms / max), bar)), value);
         }
 
         private VisualElement BenchmarkRow(BakeHistory.Record? stock, BakeHistory.Record? last, bool comparable) {
@@ -325,16 +323,19 @@ namespace FuryPlusPlus {
             } else {
                 button.style.opacity = 0.5f;
             }
-            var note = stock.HasValue
-                ? comparable
-                    ? $"Baseline recorded {stock.Value.Date} on this avatar."
+            // The comparison above already says the baseline fits this avatar.
+            var note = !stock.HasValue
+                ? "Benchmark runs one bake with every module off and records it as the baseline."
+                : comparable
+                    ? null
                     : last.HasValue
                         ? $"Baseline is from {AvatarLeaf(stock.Value.Avatar)}. Benchmark {AvatarLeaf(last.Value.Avatar)} to compare."
-                        : $"Baseline is from {AvatarLeaf(stock.Value.Avatar)}."
-                : "Benchmark runs one bake with every module off and records it as the baseline.";
+                        : $"Baseline is from {AvatarLeaf(stock.Value.Avatar)}.";
+            var row = Ui.Row().With(10, button);
+            if (note == null) return row;
             var text = Ui.Text(note, 12, C.Dim);
             text.style.flexShrink = 1;
-            return Ui.Row().With(10, button, text);
+            return row.With(10, text);
         }
 
         private VisualElement BenchmarkArmed() {
@@ -363,7 +364,7 @@ namespace FuryPlusPlus {
             var sync = Card("Synced bits");
             if (a is Estimators.Result result && result.SyncedBits >= 0) {
                 sync.With(6,
-                    Ui.Text($"{result.SyncedBits} / {result.MaxBits}", 22, C.Bright, FontStyle.BoldAndItalic),
+                    Figure(result.SyncedBits.ToString(), $"/ {result.MaxBits}"),
                     Ui.Bar(4, ((float)result.SyncedBits / Mathf.Max(1, result.MaxBits), C.Purple)));
                 var reclaimable = Math.Max(0, result.StrippableBits) + Math.Max(0, result.NarrowableInts) * 7;
                 sync.With(6, reclaimable > 0
@@ -371,12 +372,12 @@ namespace FuryPlusPlus {
                     : Ui.Text("nothing to reclaim", 11, C.Dim));
                 if (reclaimable > 0) sync[sync.childCount - 1].tooltip = "Un-sync unused parameters and narrow 0/1 Ints (Parameters tab).";
             } else {
-                sync.With(6, Ui.Text("—", 22, C.Bright, FontStyle.BoldAndItalic),
+                sync.With(6, Figure("—"),
                     Ui.Text(a == null ? "Pick an avatar and press Analyze." : "No expression parameters.", 11, C.Dim));
             }
 
             var layers = Card("FX layers");
-            layers.With(6, Ui.Text(a?.FxLayers >= 0 ? a.Value.FxLayers.ToString() : "—", 22, C.Bright, FontStyle.BoldAndItalic));
+            layers.With(6, Figure(a?.FxLayers >= 0 ? a.Value.FxLayers.ToString() : "—"));
             var merged = DbtConsolidationPass.LastMergedLayers;
             if (merged > 0) {
                 layers.With(6, Mono(Ui.Text($"−{merged} {(merged == 1 ? "layer" : "layers")} merged last bake", 11, C.Green)));
@@ -400,6 +401,17 @@ namespace FuryPlusPlus {
             Ui.Border(card, C.Line, radius: 3);
             card.Add(Ui.Eyebrow(title));
             return card;
+        }
+
+        /** A card's number, with an optional dimmer "out of" part after it. */
+        private static VisualElement Figure(string value, string outOf = null) {
+            var figure = Ui.Row();
+            figure.style.alignItems = Align.FlexEnd;
+            figure.Add(Ui.Text(value, 24, C.Bright, FontStyle.Bold));
+            if (outOf == null) return figure;
+            var rest = Ui.Text(outOf, 15, C.Dim, FontStyle.Bold);
+            rest.style.paddingBottom = 2;
+            return figure.With(6, rest);
         }
 
         // ---- Bake breakdown -----------------------------------------------------------------
@@ -427,9 +439,7 @@ namespace FuryPlusPlus {
             section.style.paddingBottom = 16;
 
             var open = SessionState.GetBool(BreakdownKey, true);
-            var toggle = Ui.Row().With(6,
-                Ui.Text(open ? "▾" : "▸", 12, C.Dim),
-                Ui.Text("Where the time went", 12, C.Ink, FontStyle.Bold));
+            var toggle = Ui.Row().With(6, new Disclosure(open), Ui.Text("Breakdown", 13, C.Ink, FontStyle.Bold));
             Ui.Clickable(toggle, () => {
                 SessionState.SetBool(BreakdownKey, !open);
                 Rebuild();
@@ -458,11 +468,13 @@ namespace FuryPlusPlus {
             }
 
             var scale = rows.Max(row => row.Max);
+            var gap = 6;
             foreach (var group in rows.GroupBy(row => CategoryOf(row.Name)).OrderByDescending(g => g.Sum(row => row.Max))) {
                 var band = Ui.Eyebrow(group.Key);
                 band.style.backgroundColor = new Color(0.19f, 0.19f, 0.19f);
                 Ui.Pad(band, 3, 6);
-                section.With(6, band);
+                section.With(gap, band);
+                gap = 4;
                 foreach (var row in group.OrderByDescending(r => r.Max)) section.Add(PhaseLine(row, scale, compare));
             }
             return section;
@@ -475,7 +487,7 @@ namespace FuryPlusPlus {
 
         private static VisualElement PhaseLine(PhaseRow row, double scale, bool compare) {
             var line = Ui.Row();
-            Ui.Pad(line, 4, 6);
+            Ui.Pad(line, 5, 6);
             // Square-root scale keeps small phases visible while preserving order.
             float? Fraction(double ms) => ms > 0 ? Mathf.Sqrt(Mathf.Clamp01((float)(ms / scale))) : (float?)null;
             var bar = Ui.Bar(6, (Fraction(row.StockMs), C.Orange), (Fraction(row.NewMs), C.Purple));
@@ -494,12 +506,12 @@ namespace FuryPlusPlus {
                 line.With(8, Value(FormatMs(row.NewMs >= 0 ? row.NewMs : row.StockMs), C.Dim, 120));
                 return line;
             }
-            line.With(8, Value(FormatMs(row.StockMs), C.Red, 52), Value("→", new Color(0.54f, 0.54f, 0.54f), 14));
+            line.With(8, Value(FormatMs(row.StockMs), C.Red, 48), Value("→", new Color(0.54f, 0.54f, 0.54f), 14));
             if (row.NewMs < 0) {
-                line.With(4, Value("skipped", C.Green, 112));
+                line.With(8, Value("skipped", C.Green, 112));
             } else {
                 var percent = (1 - row.NewMs / row.StockMs) * 100;
-                line.With(4, Math.Abs(percent) < 0.5
+                line.With(8, Math.Abs(percent) < 0.5
                     ? Value($"{FormatMs(row.NewMs)} unchanged", C.Dim, 112)
                     : percent > 0
                         ? Value($"{FormatMs(row.NewMs)} −{percent:0}%", C.Green, 112)
@@ -547,7 +559,6 @@ namespace FuryPlusPlus {
             var index = Mathf.Clamp(SessionState.GetInt(TabKey, 0), 0, Tabs.Length - 1);
             current = Tabs[index];
             var band = Ui.Column();
-            band.style.backgroundColor = C.Raised;
             Ui.Border(band, C.Line, bottom: false, sides: false);
             band.style.paddingTop = 12;
             band.style.paddingBottom = 6;
@@ -584,7 +595,10 @@ namespace FuryPlusPlus {
                 foreach (var module in group) section.Add(ModuleRow(module));
                 list.With(14, section);
             }
-            if (tab.Kind == ModuleKind.Cosmetic) list.With(14, Diagnostics());
+            if (tab.Kind == ModuleKind.Cosmetic) {
+                list.With(14, Diagnostics(), Ui.Row().With(8, Ui.Button("Print last bake report",
+                    "Prints the most recent bake report to the Console.", FuryPlusPlusProfilerApi.LogLastReport)));
+            }
             return list;
         }
 
@@ -685,8 +699,13 @@ namespace FuryPlusPlus {
         }
 
         private VisualElement ListField(Module module, ModuleListOption option, bool available) {
-            var field = new TextField { isDelayed = true, value = Settings.GetListOption(module, option), tooltip = option.Description };
+            var field = Mono(new TextField { isDelayed = true, value = Settings.GetListOption(module, option), tooltip = option.Description });
+            field.style.fontSize = 11;
+            // Unity's field style keeps it from shrinking, which pushed it past the row by the label's width.
             field.style.flexGrow = 1;
+            field.style.flexShrink = 1;
+            field.style.flexBasis = 0;
+            field.style.minWidth = 0;
             field.style.marginLeft = field.style.marginRight = 0;
             field.SetEnabled(available);
             field.RegisterValueChangedCallback(change => Settings.SetListOption(module, option, change.newValue));
@@ -718,9 +737,6 @@ namespace FuryPlusPlus {
                     Settings.DetailedProfiling = !Settings.DetailedProfiling;
                     if (Settings.DetailedProfiling) ProfilePatches.EnsureDetailedTargetsInstalled();
                 }));
-            var actions = Ui.Row().With(8, Ui.Button("Print last bake report",
-                "Prints the most recent bake report to the Console.", FuryPlusPlusProfilerApi.LogLastReport));
-            section.With(6, actions);
             return section;
         }
 
@@ -739,7 +755,7 @@ namespace FuryPlusPlus {
             var footer = Ui.Column();
             footer.style.flexShrink = 0;
             footer.style.backgroundColor = C.Raised;
-            Ui.Pad(footer, 10, 16);
+            Ui.Pad(footer, 12, 16);
             Ui.Border(footer, C.Line, bottom: false, sides: false);
 
             var allowed = Settings.OnlineChecks == true;
@@ -757,9 +773,12 @@ namespace FuryPlusPlus {
             var newer = OnlineChecks.NewerRelease;
             if (newer != null) {
                 online.With(8, Ui.Button("Release notes", $"Open the Fury++ {newer} release page.",
-                    () => Application.OpenURL(OnlineChecks.ReleasesUrl + "/tag/v" + newer)));
+                    () => Application.OpenURL(OnlineChecks.ReleasesUrl + "/tag/v" + newer), C.FooterButton));
             }
-            var checkNow = Ui.Button("Check now", "Checks GitHub now. Doesn't change the GitHub checks setting.", OnlineChecks.CheckNow);
+            var checkNow = Ui.Button("Check now", "Checks GitHub now. Doesn't change the GitHub checks setting.",
+                OnlineChecks.CheckNow, C.FooterButton);
+            checkNow.style.height = 22;
+            checkNow.style.paddingLeft = checkNow.style.paddingRight = 8;
             checkNow.SetEnabled(!OnlineChecks.IsChecking);
             online.With(8, checkNow);
 
@@ -770,42 +789,74 @@ namespace FuryPlusPlus {
             var actions = Ui.Row().With(8,
                 Ui.Button("Reset to defaults",
                     "Turns every module and option back to its default and clears your parameter lists.", () => {
-                    Settings.RestoreRecommended();
-                    if (Bootstrap.Compat == null) Bootstrap.Initialize();
-                    Rebuild();
-                }),
+                        Settings.RestoreRecommended();
+                        if (Bootstrap.Compat == null) Bootstrap.Initialize();
+                        Rebuild();
+                    }, C.FooterButton),
                 Ui.Button("Turn all modules off",
                     "Turns every module off, so you can turn them back on one at a time. The Optimizations switch "
                     + "stays on. This includes “Profile every bake”, so Benchmark needs that back on.", () => {
-                    Settings.DisableAllModules();
-                    Rebuild();
-                }),
+                        Settings.DisableAllModules();
+                        Rebuild();
+                    }, C.FooterButton),
                 Ui.Spacer(), credit);
             actions.style.flexWrap = Wrap.Wrap;
-            return footer.With(8, online, actions);
+            return footer.With(10, online, actions);
         }
 
         // ---- Formatting ---------------------------------------------------------------------
 
-        private static T Mono<T>(T label) where T : VisualElement {
-            var font = MonoFont();
-            if (font != null) label.style.unityFont = font;
-            return label;
+        private static T Mono<T>(T label) where T : VisualElement => Ui.Mono(label);
+
+        private static Texture2D tabIcon;
+
+        /** The dock tab's icon, an orange slash on the black tag, drawn once per script domain. */
+        private static Texture2D TabIcon() {
+            if (tabIcon != null) return tabIcon;
+            // Drawn on a 12-unit grid at 2 px per unit, centered in 32 px (Unity shows it at 16 points).
+            const int size = 32;
+            const float scale = 2f;
+            const float inset = 4f;
+            const int samples = 4;
+            Vector2[] plate = { new Vector2(3, 1), new Vector2(12, 1), new Vector2(9, 11), new Vector2(0, 11) };
+            Vector2[] slash = { new Vector2(4.5f, 3), new Vector2(9.5f, 3), new Vector2(8, 9), new Vector2(3, 9) };
+            var pixels = new Color[size * size];
+            for (var y = 0; y < size; y++) {
+                for (var x = 0; x < size; x++) {
+                    var sum = Color.clear;
+                    for (var sy = 0; sy < samples; sy++) {
+                        for (var sx = 0; sx < samples; sx++) {
+                            var point = new Vector2(x + (sx + 0.5f) / samples - inset, y + (sy + 0.5f) / samples - inset) / scale;
+                            if (Inside(slash, point)) sum += C.Orange;
+                            else if (Inside(plate, point)) sum += C.Tag;
+                        }
+                    }
+                    var covered = sum.a;
+                    // Texture rows run bottom to top; the drawing's run top to bottom.
+                    pixels[(size - 1 - y) * size + x] = covered > 0
+                        ? new Color(sum.r / covered, sum.g / covered, sum.b / covered, covered / (samples * samples))
+                        : Color.clear;
+                }
+            }
+            tabIcon = new Texture2D(size, size, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave };
+            tabIcon.SetPixels(pixels);
+            tabIcon.Apply();
+            return tabIcon;
         }
 
-        private static Font monoFont;
-        private static bool monoFontLoaded;
-
-        /** The OS monospace font, or null to keep the Editor font. */
-        private static Font MonoFont() {
-            if (monoFontLoaded) return monoFont;
-            monoFontLoaded = true;
-            try {
-                if (Font.GetOSInstalledFontNames().Contains(MonoFontName)) monoFont = Font.CreateDynamicFontFromOSFont(MonoFontName, 12);
-            } catch {
-                monoFont = null;
+        /** Whether `point` is inside the convex `polygon`. */
+        private static bool Inside(Vector2[] polygon, Vector2 point) {
+            var sign = 0;
+            for (var i = 0; i < polygon.Length; i++) {
+                var a = polygon[i];
+                var b = polygon[(i + 1) % polygon.Length];
+                var cross = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
+                var side = cross > 0 ? 1 : cross < 0 ? -1 : 0;
+                if (side == 0) continue;
+                if (sign == 0) sign = side;
+                else if (side != sign) return false;
             }
-            return monoFont;
+            return true;
         }
 
         private static AvatarDescriptor RestoreTarget() {

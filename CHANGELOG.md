@@ -19,6 +19,11 @@ code base is much smaller. Bake output is unchanged.
   "Skip upload-only passes in play mode") and their descriptions are shorter, with the
   longer detail in the tooltip. Your settings carry over. The Passes tab is now Parameters,
   and "Log last profile report" is now "Print last bake report".
+- **Progress window:** Fury++ now replaces the content of VRCFury's build progress window
+  instead of restyling it: a progress bar, then the bake's phases (Prepare, Build, Optimize &
+  fix, Menus, Save assets). The running phase expands into its steps, with a spinner and live
+  time on the running step and a check and final time on finished ones. The "Show live phase
+  timings" option is gone, since the window always shows them.
 - **Status line:** VRCFury versions older than the tested release no longer claim to be the
   tested version. Modules turned off by a VRCFury change say so, and say what changed.
 - **Online checks:** one consent now covers the blocklist and the update check, at most

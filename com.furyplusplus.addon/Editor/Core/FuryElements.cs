@@ -21,6 +21,9 @@ namespace FuryPlusPlus {
         internal static readonly Color Hair = Hex(0x4A4A4A);
         internal static readonly Color Idle = Hex(0x3A3A3A);
         internal static readonly Color Hover = Hex(0x3E3E3E);
+        internal static readonly Color Button = Hex(0x4A4A4A);
+        internal static readonly Color FooterButton = Hex(0x3C3C3C);
+        internal static readonly Color ButtonHover = Hex(0x454545);
         internal static readonly Color Ink = Hex(0xD6D6D6);
         internal static readonly Color Bright = Hex(0xF2F2F2);
         internal static readonly Color Dim = Hex(0xA8A8A8);
@@ -132,8 +135,106 @@ namespace FuryPlusPlus {
         }
     }
 
-    /** Small layout and styling helpers shared by the settings window. */
+    /** The status line's mark: a ring around a check (running), a dash (off) or an exclamation mark (warning). */
+    internal sealed class StatusMark : VisualElement {
+        internal enum Shape { Check, Dash, Alert }
+
+        private readonly Shape shape;
+        private readonly Color color;
+
+        internal StatusMark(Shape shape, Color color) {
+            this.shape = shape;
+            this.color = color;
+            style.width = style.height = 14;
+            style.flexShrink = 0;
+            generateVisualContent += Draw;
+        }
+
+        private void Draw(MeshGenerationContext context) {
+            var painter = context.painter2D;
+            painter.strokeColor = color;
+            painter.lineWidth = 1.5f;
+            painter.lineCap = LineCap.Round;
+            painter.lineJoin = LineJoin.Round;
+            painter.BeginPath();
+            painter.Arc(new Vector2(7, 7), 6, Angle.Degrees(0), Angle.Degrees(360));
+            painter.Stroke();
+            painter.BeginPath();
+            switch (shape) {
+                case Shape.Check:
+                    painter.MoveTo(new Vector2(4, 7.2f));
+                    painter.LineTo(new Vector2(6, 9.2f));
+                    painter.LineTo(new Vector2(10, 4.8f));
+                    break;
+                case Shape.Dash:
+                    painter.MoveTo(new Vector2(4.5f, 7));
+                    painter.LineTo(new Vector2(9.5f, 7));
+                    break;
+                default:
+                    painter.MoveTo(new Vector2(7, 3.9f));
+                    painter.LineTo(new Vector2(7, 7.4f));
+                    break;
+            }
+            painter.Stroke();
+            if (shape != Shape.Alert) return;
+            painter.fillColor = color;
+            painter.BeginPath();
+            painter.Arc(new Vector2(7, 10), 0.95f, Angle.Degrees(0), Angle.Degrees(360));
+            painter.Fill();
+        }
+    }
+
+    /** A filled triangle that points right when its section is closed and down when it is open. */
+    internal sealed class Disclosure : VisualElement {
+        private readonly bool open;
+
+        internal Disclosure(bool open) {
+            this.open = open;
+            style.width = style.height = 10;
+            style.flexShrink = 0;
+            generateVisualContent += Draw;
+        }
+
+        private void Draw(MeshGenerationContext context) {
+            var painter = context.painter2D;
+            painter.fillColor = FuryColors.Dim;
+            painter.BeginPath();
+            if (open) {
+                painter.MoveTo(new Vector2(1.5f, 3));
+                painter.LineTo(new Vector2(8.5f, 3));
+                painter.LineTo(new Vector2(5, 7));
+            } else {
+                painter.MoveTo(new Vector2(3, 1.5f));
+                painter.LineTo(new Vector2(7, 5));
+                painter.LineTo(new Vector2(3, 8.5f));
+            }
+            painter.ClosePath();
+            painter.Fill();
+        }
+    }
+
+    /** Small layout and styling helpers shared by the settings and progress windows. */
     internal static class Ui {
+        private const string MonoFontName = "Consolas";
+        private static Font monoFont;
+        private static bool monoFontLoaded;
+
+        /** Sets the OS monospace font for times and VRCFury keys; keeps the Editor font when it is missing. */
+        internal static T Mono<T>(T element) where T : VisualElement {
+            if (!monoFontLoaded) {
+                monoFontLoaded = true;
+                try {
+                    if (Array.IndexOf(Font.GetOSInstalledFontNames(), MonoFontName) >= 0) {
+                        monoFont = Font.CreateDynamicFontFromOSFont(MonoFontName, 12);
+                    }
+                } catch {
+                    monoFont = null;
+                }
+            }
+            if (monoFont != null) element.style.unityFont = monoFont;
+            return element;
+        }
+
         internal static VisualElement Row() =>
             new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
 
@@ -169,8 +270,8 @@ namespace FuryPlusPlus {
 
         /** Small uppercase section label. */
         internal static Label Eyebrow(string text) {
-            var label = Text(text.ToUpperInvariant(), 10, FuryColors.Dim, FontStyle.Bold);
-            label.style.letterSpacing = 1f;
+            var label = Text(text.ToUpperInvariant(), 11, FuryColors.Dim, FontStyle.Bold);
+            label.style.letterSpacing = 0.9f;
             return label;
         }
 
@@ -194,24 +295,28 @@ namespace FuryPlusPlus {
             return plate;
         }
 
-        internal static Button Button(string text, string tooltip, Action onClick, bool primary = false) {
+        /** A plain button; `ground` is its resting color (the footer's are darker). */
+        internal static Button Button(string text, string tooltip, Action onClick, Color? ground = null) {
+            var resting = ground ?? FuryColors.Button;
             var button = new Button(onClick) {
                 text = text,
                 tooltip = tooltip,
                 style = {
-                    height = 22,
+                    height = 24,
                     marginLeft = 0, marginRight = 0, marginTop = 0, marginBottom = 0,
                     paddingLeft = 10, paddingRight = 10,
                     fontSize = 12,
-                    backgroundColor = primary ? FuryColors.Orange : new Color(0.29f, 0.29f, 0.29f),
-                    color = primary ? FuryColors.Tag : FuryColors.Ink,
-                    unityFontStyleAndWeight = primary ? FontStyle.Bold : FontStyle.Normal,
+                    backgroundColor = resting,
+                    color = FuryColors.Ink,
                     borderTopWidth = 1, borderBottomWidth = 1, borderLeftWidth = 1, borderRightWidth = 1,
                     borderTopColor = FuryColors.Line, borderBottomColor = FuryColors.Line,
                     borderLeftColor = FuryColors.Line, borderRightColor = FuryColors.Line,
                     borderTopLeftRadius = 3, borderTopRightRadius = 3, borderBottomLeftRadius = 3, borderBottomRightRadius = 3,
                 },
             };
+            // The inline background overrides Unity's own hover style, so hover is set here.
+            button.RegisterCallback<PointerEnterEvent>(_ => button.style.backgroundColor = FuryColors.ButtonHover);
+            button.RegisterCallback<PointerLeaveEvent>(_ => button.style.backgroundColor = resting);
             return button;
         }
 

@@ -42,6 +42,7 @@ namespace FuryPlusPlus {
         private static int mainThreadId;
         private static bool pumping;
         private static WeakReference<EditorWindow> target;
+        private static Action beforeRepaint;
         private static MethodInfo repaintImmediately;
 
         /** Moderately hot methods spread across the long phases. */
@@ -70,12 +71,16 @@ namespace FuryPlusPlus {
             PatchUtils.PatchAllBestEffort(harmony, PumpTargets, pump, null, "Progress pump skipped");
         }
 
-        /** Called when the theme creates a liquid window: the phase boundary where Enabled is read. */
-        internal static void RegisterWindow(EditorWindow window) {
+        /**
+         * Called when the theme takes over a progress window: the phase boundary where Enabled is
+         * read. `update` runs before each pumped repaint, to advance live times and animations.
+         */
+        internal static void RegisterWindow(EditorWindow window, Action update) {
             if (!ModuleRegistry.IsOn(ProgressPumpModule.Instance)) return;
             RepaintsThisWindow = 0;
             lastPumpTimestamp = 0;
             target = new WeakReference<EditorWindow>(window);
+            beforeRepaint = update;
         }
 
         private static void PumpPrefix() {
@@ -92,8 +97,10 @@ namespace FuryPlusPlus {
                 pumping = true;
                 if (!reference.TryGetTarget(out var window) || window == null) {
                     target = null; // window closed/destroyed — bake over
+                    beforeRepaint = null;
                     return;
                 }
+                beforeRepaint?.Invoke();
                 repaintImmediately.Invoke(window, null);
                 RepaintsThisWindow++;
             } catch {
