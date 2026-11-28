@@ -69,6 +69,11 @@ mostly need this window to see what Fury++ did:
 Settings are stored per Editor user, so they apply to every project and never travel with
 the avatar.
 
+During a bake, Fury++ replaces VRCFury's progress window with one that lists the bake's
+phases as they run, with the time each step took:
+
+![The Fury++ progress window during a play-mode bake](docs/images/furyplusplus-progress.png)
+
 ### What the modules do
 
 **Speed**:
