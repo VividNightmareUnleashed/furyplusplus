@@ -47,15 +47,10 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => StripUnusedParamsPass.LastStats;
         internal override void ResetStats() { StripUnusedParamsPass.LastStats = null; StripUnusedParamsPass.LastBits = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
-            if (analysis?.StrippableBits > 0) {
-                return ($"−{analysis.Value.StrippableBits} sync bits",
-                    $"{Count(analysis.Value.StrippableParams, "unused synced parameter")} on the analyzed avatar.");
-            }
-            return StripUnusedParamsPass.LastBits > 0
+        internal override (string Text, string Tooltip)? ReportGain() =>
+            StripUnusedParamsPass.LastBits > 0
                 ? ($"−{StripUnusedParamsPass.LastBits} sync bits last bake", StripUnusedParamsPass.LastStats)
                 : ((string, string)?)null;
-        }
 
         internal static List<Regex> CurrentKeepGlobs() {
             return Globs.Parse(Settings.GetListOption(Instance, KeepList));
@@ -80,10 +75,7 @@ namespace FuryPlusPlus {
             UploadCompat.DemandCore();
         }
 
-        /**
-         * The one strippability rule: Run applies it to the built avatar and Estimators projects
-         * it onto the unbaked one, so the settings-window numbers cannot drift from the pass.
-         */
+        /** The strippability rule Run applies to each synced parameter of the built avatar. */
         internal static KeepReason Classify(
             VRCExpressionParameters.Parameter parameter,
             ParamUsageIndex index,

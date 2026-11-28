@@ -28,7 +28,7 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => OffSideEliminationPatch.LastStats;
         internal override void ResetStats() { OffSideEliminationPatch.LastStats = null; OffSideEliminationPatch.LastUpgraded = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
+        internal override (string Text, string Tooltip)? ReportGain() =>
             OffSideEliminationPatch.LastUpgraded > 0
                 ? ($"{Count(OffSideEliminationPatch.LastUpgraded, "toggle")} made one-sided last bake",
                     OffSideEliminationPatch.LastStats)

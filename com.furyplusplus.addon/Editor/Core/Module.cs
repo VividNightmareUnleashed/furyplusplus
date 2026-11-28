@@ -57,11 +57,8 @@ namespace FuryPlusPlus {
         /** Clears last-bake numbers when a VRCFury build starts, so chips never show an older bake. */
         internal virtual void ResetStats() { }
 
-        /**
-         * Green chip on the module's settings row. Only measured numbers or per-avatar
-         * projections from `analysis`; null means no chip.
-         */
-        internal virtual (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) => null;
+        /** Green chip on the module's settings row, from the last bake's numbers; null means no chip. */
+        internal virtual (string Text, string Tooltip)? ReportGain() => null;
 
         /** Buttons shown under the settings row while the module is installed. */
         internal virtual IReadOnlyList<(string Label, string Tooltip, Action Run)> Actions =>

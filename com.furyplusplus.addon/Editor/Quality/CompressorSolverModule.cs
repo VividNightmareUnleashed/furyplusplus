@@ -41,7 +41,7 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => CompressorScope.SolverStats;
         internal override void ResetStats() => CompressorScope.ResetStats();
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
+        internal override (string Text, string Tooltip)? ReportGain() {
             return CompressorScope.ReportedSolverBatches > 0
                 ? ($"{Count(CompressorScope.ReportedSolverBatches, "batch", "batches")} per sync last bake", CompressorScope.SolverStats)
                 : ((string, string)?)null;

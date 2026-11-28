@@ -30,7 +30,7 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => ClipDedupPass.LastStats;
         internal override void ResetStats() { ClipDedupPass.LastStats = null; ClipDedupPass.LastDuplicates = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
+        internal override (string Text, string Tooltip)? ReportGain() =>
             ClipDedupPass.LastDuplicates > 0
                 ? ($"{Count(ClipDedupPass.LastDuplicates, "duplicate clip")} removed last bake", ClipDedupPass.LastStats)
                 : ((string, string)?)null;

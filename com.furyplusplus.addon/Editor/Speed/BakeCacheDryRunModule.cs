@@ -71,7 +71,7 @@ namespace FuryPlusPlus {
             return chain == null ? runMain : runMain + " | " + chain;
         }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
+        internal override (string Text, string Tooltip)? ReportGain() {
             var (hits, misses) = RunMainLedger.Tally ?? ChainLedger.Tally ?? (0, 0);
             return hits + misses > 0
                 ? ($"would skip {hits} of {Count(hits + misses, "bake")}",

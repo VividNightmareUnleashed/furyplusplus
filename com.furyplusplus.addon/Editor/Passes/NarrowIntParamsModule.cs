@@ -32,15 +32,10 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => NarrowIntParamsPass.LastStats;
         internal override void ResetStats() { NarrowIntParamsPass.LastStats = null; NarrowIntParamsPass.LastBits = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
-            if (analysis?.NarrowableInts > 0) {
-                return ($"−{analysis.Value.NarrowableInts * 7} sync bits",
-                    $"{Count(analysis.Value.NarrowableInts, "0/1 Int parameter")} can become Bools (7 bits each).");
-            }
-            return NarrowIntParamsPass.LastBits > 0
+        internal override (string Text, string Tooltip)? ReportGain() =>
+            NarrowIntParamsPass.LastBits > 0
                 ? ($"−{NarrowIntParamsPass.LastBits} sync bits last bake", NarrowIntParamsPass.LastStats)
                 : ((string, string)?)null;
-        }
     }
 
     internal static class NarrowIntParamsPass {
@@ -54,10 +49,7 @@ namespace FuryPlusPlus {
             OscSuspect
         }
 
-        /**
-         * The one narrowing rule: Run applies it to the built avatar and Estimators projects it
-         * onto the unbaked one, so the settings-window numbers cannot drift from the pass.
-         */
+        /** The narrowing rule Run applies to each synced parameter of the built avatar. */
         internal static Verdict Classify(
             VRCExpressionParameters.Parameter parameter,
             ParamUsageIndex index,

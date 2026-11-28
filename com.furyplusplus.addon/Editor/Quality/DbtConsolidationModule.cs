@@ -35,7 +35,7 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => DbtConsolidationPass.LastStats;
         internal override void ResetStats() { DbtConsolidationPass.LastStats = null; DbtConsolidationPass.LastMergedLayers = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
+        internal override (string Text, string Tooltip)? ReportGain() =>
             DbtConsolidationPass.LastMergedLayers > 0
                 ? ($"−{Count(DbtConsolidationPass.LastMergedLayers, "layer")} merged last bake", DbtConsolidationPass.LastStats)
                 : ((string, string)?)null;

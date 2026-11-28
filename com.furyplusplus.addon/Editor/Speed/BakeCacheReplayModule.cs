@@ -57,7 +57,7 @@ namespace FuryPlusPlus {
             // A replayed bake skips VRCFury and so writes no report: these are session totals.
             replays == 0 ? null : "replaysThisSession=" + replays + " savedSeconds=" + SavedSecondsText;
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
+        internal override (string Text, string Tooltip)? ReportGain() {
             return replays > 0
                 ? ($"replayed {Count(replays, "bake")} (~{SavedSecondsText} s saved)",
                     "Play-mode bakes skipped by restoring the cached processed avatar.")

@@ -4,23 +4,20 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using UnityEditor;
-using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
-using AvatarDescriptor = VRC.SDK3.Avatars.Components.VRCAvatarDescriptor;
 using C = FuryPlusPlus.FuryColors;
 
 namespace FuryPlusPlus {
     /**
      * Tools > FuryPlusPlus > Settings, in UI Toolkit. It can open before Bootstrap ran or without
      * VRCFury, so it renders from ModuleRegistry.GetStatus. Every number shown is measured during a
-     * bake or projected from the picked avatar by Estimators; an empty spot means "no data yet".
+     * bake; an empty spot means "no data yet".
      * The tree is rebuilt whenever the state it shows changes (polled twice a second).
      */
     internal class SettingsWindow : EditorWindow {
         private const string TabKey = "FuryPlusPlus.SettingsTab";
         private const string BreakdownKey = "FuryPlusPlus.BakeBreakdown";
-        private const string TargetKey = "FuryPlusPlus.AnalyzeTarget";
 
         private sealed class Tab {
             internal ModuleKind Kind;
@@ -67,10 +64,6 @@ namespace FuryPlusPlus {
             ("Menu", "Controllers & animation"),
         };
 
-        // Serialized to survive script reloads; SessionState re-resolves it after play mode.
-        [SerializeField] private AvatarDescriptor estimateTarget;
-        private bool autoPickedTarget;
-        private Estimators.Result? analysis;
         private ScrollView scroll;
         private string shownState;
 
@@ -82,10 +75,6 @@ namespace FuryPlusPlus {
 
         private void CreateGUI() {
             titleContent = new GUIContent("FuryPlusPlus", TabIcon());
-            if (estimateTarget == null && !autoPickedTarget) {
-                autoPickedTarget = true;
-                estimateTarget = RestoreTarget() ?? FindObjectOfType<AvatarDescriptor>();
-            }
             Rebuild();
             rootVisualElement.schedule.Execute(() => {
                 if (State() != shownState) Rebuild();
@@ -100,8 +89,7 @@ namespace FuryPlusPlus {
                 .Append(Settings.MasterEnabled).Append(Settings.OnlineChecks).Append(Settings.DetailedProfiling)
                 .Append(OnlineChecks.Status).Append(OnlineChecks.PendingChange).Append(OnlineChecks.NewerRelease)
                 .Append(OnlineChecks.IsChecking).Append(BakeHistory.Version).Append(BakeHistory.BenchmarkPending)
-                .Append(DbtConsolidationPass.LastMergedLayers).Append(SessionState.GetInt(TabKey, 0))
-                .Append(SessionState.GetBool(BreakdownKey, true));
+                .Append(SessionState.GetInt(TabKey, 0)).Append(SessionState.GetBool(BreakdownKey, false));
             foreach (var module in ModuleRegistry.All) {
                 state.Append(ModuleRegistry.GetStatus(module).State).Append(Settings.GetModulePref(module))
                     .Append(GainChip(module)?.Text);
@@ -129,7 +117,6 @@ namespace FuryPlusPlus {
             body.style.opacity = Settings.MasterEnabled ? 1f : 0.4f;
             body.SetEnabled(Settings.MasterEnabled);
             body.Add(LastBakeSection());
-            body.Add(ProjectionCards());
             var breakdown = BreakdownSection();
             if (breakdown != null) body.Add(breakdown);
             body.Add(TabStrip(out var tab));
@@ -249,22 +236,7 @@ namespace FuryPlusPlus {
             Ui.Pad(section, 16, 16);
             section.style.paddingBottom = 14;
 
-            var picker = new ObjectField { objectType = typeof(AvatarDescriptor), allowSceneObjects = true, value = estimateTarget };
-            picker.style.width = 190;
-            picker.style.marginLeft = picker.style.marginRight = 0;
-            picker.RegisterValueChangedCallback(change => {
-                estimateTarget = change.newValue as AvatarDescriptor;
-                SessionState.SetString(TargetKey,
-                    estimateTarget == null ? "" : GlobalObjectId.GetGlobalObjectIdSlow(estimateTarget).ToString());
-            });
-            var analyze = Ui.Button("Analyze",
-                "Counts synced bits and FX layers on the picked avatar, before baking.",
-                () => {
-                    if (estimateTarget == null) return;
-                    analysis = Estimators.Analyze(estimateTarget);
-                    Rebuild();
-                });
-            section.Add(Ui.Row().With(8, Ui.Eyebrow("Last bake"), Ui.Spacer(), Ui.Text("Avatar", 12, C.Dim), picker, analyze));
+            section.Add(Ui.Eyebrow("Last bake"));
 
             var last = BakeHistory.LastBake;
             var stock = BakeHistory.StockBaseline;
@@ -288,14 +260,13 @@ namespace FuryPlusPlus {
                 headline.With(12, Ui.Text(stock.HasValue ? "Baseline recorded. Bake to compare." : "Enter play mode or upload to time a bake.", 12, C.Dim));
             }
             section.With(12, headline);
+            section.With(12, BakeHistory.BenchmarkPending ? BenchmarkArmed() : BenchmarkRow(stock, last, comparable));
 
             if (comparable) {
                 var max = Math.Max(stock.Value.TotalMs, last.Value.TotalMs);
                 section.With(12, ComparisonRow("VRCFury", stock.Value.TotalMs, max, C.Orange, C.Red));
                 section.With(6, ComparisonRow("Fury++", last.Value.TotalMs, max, C.Purple, C.Green));
             }
-
-            section.With(12, BakeHistory.BenchmarkPending ? BenchmarkArmed() : BenchmarkRow(stock, last, comparable));
             return section;
         }
 
@@ -323,7 +294,7 @@ namespace FuryPlusPlus {
             } else {
                 button.style.opacity = 0.5f;
             }
-            // The comparison above already says the baseline fits this avatar.
+            // The comparison below already says the baseline fits this avatar.
             var note = !stock.HasValue
                 ? "Benchmark runs one bake with every module off and records it as the baseline."
                 : comparable
@@ -354,66 +325,6 @@ namespace FuryPlusPlus {
                 }));
         }
 
-        private VisualElement ProjectionCards() {
-            var cards = Ui.Row();
-            cards.style.alignItems = Align.Stretch;
-            cards.style.paddingLeft = cards.style.paddingRight = 16;
-            cards.style.paddingBottom = 16;
-
-            var a = analysis;
-            var sync = Card("Synced bits");
-            if (a is Estimators.Result result && result.SyncedBits >= 0) {
-                sync.With(6,
-                    Figure(result.SyncedBits.ToString(), $"/ {result.MaxBits}"),
-                    Ui.Bar(4, ((float)result.SyncedBits / Mathf.Max(1, result.MaxBits), C.Purple)));
-                var reclaimable = Math.Max(0, result.StrippableBits) + Math.Max(0, result.NarrowableInts) * 7;
-                sync.With(6, reclaimable > 0
-                    ? Mono(Ui.Text($"−{reclaimable} bits reclaimable", 11, C.Green))
-                    : Ui.Text("nothing to reclaim", 11, C.Dim));
-                if (reclaimable > 0) sync[sync.childCount - 1].tooltip = "Un-sync unused parameters and narrow 0/1 Ints (Parameters tab).";
-            } else {
-                sync.With(6, Figure("—"),
-                    Ui.Text(a == null ? "Pick an avatar and press Analyze." : "No expression parameters.", 11, C.Dim));
-            }
-
-            var layers = Card("FX layers");
-            layers.With(6, Figure(a?.FxLayers >= 0 ? a.Value.FxLayers.ToString() : "—"));
-            var merged = DbtConsolidationPass.LastMergedLayers;
-            if (merged > 0) {
-                layers.With(6, Mono(Ui.Text($"−{merged} {(merged == 1 ? "layer" : "layers")} merged last bake", 11, C.Green)));
-            } else if (a?.FxLayers > 1) {
-                var consolidation = DbtConsolidationModule.Instance;
-                layers.With(6, Ui.Text(ModuleRegistry.IsOn(consolidation)
-                    ? "Eligible layers merge into one blendtree at bake."
-                    : $"“{consolidation?.DisplayName}” (Quality tab) can combine eligible ones.", 11, C.Dim));
-            } else if (a == null) {
-                layers.With(6, Ui.Text("Pick an avatar and press Analyze.", 11, C.Dim));
-            }
-            return cards.With(10, sync, layers);
-        }
-
-        private static VisualElement Card(string title) {
-            var card = Ui.Column();
-            card.style.flexGrow = 1;
-            card.style.flexBasis = 0;
-            card.style.backgroundColor = C.Card;
-            Ui.Pad(card, 10, 12);
-            Ui.Border(card, C.Line, radius: 3);
-            card.Add(Ui.Eyebrow(title));
-            return card;
-        }
-
-        /** A card's number, with an optional dimmer "out of" part after it. */
-        private static VisualElement Figure(string value, string outOf = null) {
-            var figure = Ui.Row();
-            figure.style.alignItems = Align.FlexEnd;
-            figure.Add(Ui.Text(value, 24, C.Bright, FontStyle.Bold));
-            if (outOf == null) return figure;
-            var rest = Ui.Text(outOf, 15, C.Dim, FontStyle.Bold);
-            rest.style.paddingBottom = 2;
-            return figure.With(6, rest);
-        }
-
         // ---- Bake breakdown -----------------------------------------------------------------
 
         private struct PhaseRow {
@@ -438,7 +349,7 @@ namespace FuryPlusPlus {
             section.style.paddingLeft = section.style.paddingRight = 16;
             section.style.paddingBottom = 16;
 
-            var open = SessionState.GetBool(BreakdownKey, true);
+            var open = SessionState.GetBool(BreakdownKey, false);
             var toggle = Ui.Row().With(6, new Disclosure(open), Ui.Text("Breakdown", 13, C.Ink, FontStyle.Bold));
             Ui.Clickable(toggle, () => {
                 SessionState.SetBool(BreakdownKey, !open);
@@ -743,7 +654,7 @@ namespace FuryPlusPlus {
         /** A module's stats must never break the window. */
         private (string Text, string Tooltip)? GainChip(Module module) {
             try {
-                return module.ReportGain(analysis);
+                return module.ReportGain();
             } catch {
                 return null;
             }
@@ -857,12 +768,6 @@ namespace FuryPlusPlus {
                 else if (side != sign) return false;
             }
             return true;
-        }
-
-        private static AvatarDescriptor RestoreTarget() {
-            var raw = SessionState.GetString(TargetKey, "");
-            if (string.IsNullOrEmpty(raw) || !GlobalObjectId.TryParse(raw, out var id)) return null;
-            return GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as AvatarDescriptor;
         }
 
         private static string FormatMs(double ms) {

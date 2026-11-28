@@ -26,7 +26,7 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => CompressorScope.LanePackingStats;
         internal override void ResetStats() => CompressorScope.ResetStats();
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
+        internal override (string Text, string Tooltip)? ReportGain() {
             var before = CompressorScope.ReportedStockBatches;
             var after = CompressorScope.ReportedPackedBatches;
             return before > after && after > 0

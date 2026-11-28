@@ -37,7 +37,7 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => ToggleSeparateLocalPass.LastStats;
         internal override void ResetStats() { ToggleSeparateLocalPass.LastStats = null; ToggleSeparateLocalPass.LastConverted = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
+        internal override (string Text, string Tooltip)? ReportGain() =>
             ToggleSeparateLocalPass.LastConverted > 0
                 ? ($"{Count(ToggleSeparateLocalPass.LastConverted, "toggle")} → blendtree last bake",
                     ToggleSeparateLocalPass.LastStats)

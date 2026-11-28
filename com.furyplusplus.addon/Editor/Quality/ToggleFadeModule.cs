@@ -42,7 +42,7 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => ToggleFadePass.LastStats;
         internal override void ResetStats() { ToggleFadePass.LastStats = null; ToggleFadePass.LastConverted = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
+        internal override (string Text, string Tooltip)? ReportGain() =>
             ToggleFadePass.LastConverted > 0
                 ? ($"{Count(ToggleFadePass.LastConverted, "fade toggle")} converted last bake", ToggleFadePass.LastStats)
                 : ((string, string)?)null;

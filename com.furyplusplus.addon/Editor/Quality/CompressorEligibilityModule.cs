@@ -34,7 +34,7 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => CompressorScope.EligibilityStats;
         internal override void ResetStats() => CompressorScope.ResetStats();
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
+        internal override (string Text, string Tooltip)? ReportGain() {
             return CompressorScope.ReportedEligibilityAdded > 0
                 ? ($"+{Count(CompressorScope.ReportedEligibilityAdded, "parameter")} compressed last bake",
                     CompressorScope.EligibilityStats)

@@ -33,7 +33,7 @@ namespace FuryPlusPlus {
         internal override string ReportStats() => NoOpCurveStripPass.LastStats;
         internal override void ResetStats() { NoOpCurveStripPass.LastStats = null; NoOpCurveStripPass.LastStrippedCurves = 0; }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) =>
+        internal override (string Text, string Tooltip)? ReportGain() =>
             NoOpCurveStripPass.LastStrippedCurves > 0
                 ? ($"{Count(NoOpCurveStripPass.LastStrippedCurves, "curve")} stripped last bake",
                     NoOpCurveStripPass.LastStats)

@@ -63,7 +63,7 @@ namespace FuryPlusPlus {
             lastSkippedWrites = 0;
         }
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
+        internal override (string Text, string Tooltip)? ReportGain() {
             return lastSkippedWrites > 0
                 ? ($"{Count(lastSkippedWrites, "disk write")} skipped last bake", lastStats)
                 : ((string, string)?)null;

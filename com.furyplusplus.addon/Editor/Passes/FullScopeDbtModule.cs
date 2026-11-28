@@ -22,14 +22,6 @@ namespace FuryPlusPlus {
         internal override void Install(Harmony harmony, VrcfuryCompat compat) {
             AvatarPipelineCompat.DemandFullScopeDbt();
         }
-
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
-            return analysis?.FxLayers > 1
-                ? ($"{analysis.Value.FxLayers} FX layers → blendtree",
-                    "Eligible toggle layers merge into a single direct-blendtree layer; " +
-                    "the exact count depends on per-layer eligibility.")
-                : ((string, string)?)null;
-        }
     }
 
     internal class FullScopeDbtPass : GuardedPreprocessorPass {

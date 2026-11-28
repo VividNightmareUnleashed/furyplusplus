@@ -50,7 +50,7 @@ namespace FuryPlusPlus {
 
         internal override IReadOnlyList<ModuleListOption> ListOptions => AllListOptions;
 
-        internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
+        internal override (string Text, string Tooltip)? ReportGain() {
             return CompressorScope.ReportedSub8Pairs > 0
                 ? ($"{Count(CompressorScope.ReportedSub8Pairs, "float pair")} → 4 bits last bake", CompressorScope.Sub8Stats)
                 : ((string, string)?)null;
