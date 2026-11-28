@@ -150,7 +150,7 @@ For a manual download, every release lists the SHA-256 of
 a file in PowerShell:
 
 ```powershell
-Get-FileHash .\FuryPlusPlus-1.3.6.unitypackage -Algorithm SHA256
+Get-FileHash .\FuryPlusPlus-1.4.0.unitypackage -Algorithm SHA256
 ```
 
 Compare the result with the release notes. Only download Fury++ from this repository's

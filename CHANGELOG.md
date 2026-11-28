@@ -1,14 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 (2026-11-28)
 
 New VRCFury releases no longer need an approval before Fury++ optimizes with them, and the
-code base is much smaller. Bake output is unchanged.
+code base is much smaller. Bake output is unchanged apart from the fixes listed below.
 
-- **Compatibility:** Fury++ runs with any VRCFury 1.x from 1.1427.0. Each module still
-  checks the VRCFury code it patches and turns itself off if that code changed. Settings
-  notes when VRCFury is newer than the last tested release. The per-release approval list,
-  its 30-day cache and its reload prompts are gone.
+- **Compatibility:** Fury++ runs with VRCFury 1.x from 1.1427.0. Each module still checks
+  the VRCFury code it patches and turns itself off if that code changed, so on older VRCFury
+  releases some modules can be off; Settings says which. Settings notes when VRCFury is
+  newer than the last tested release. The per-release approval list, its 30-day cache and
+  its reload prompts are gone.
 - **Blocklist:** VRCFury releases that break Fury++ without changing the patched code can
   be listed in `blocklist.json`. Fury++ turns its optimizations off for them after the next
   script reload. Editor visuals and profiling keep working.
