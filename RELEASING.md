@@ -6,8 +6,8 @@
    report every module installed (`Ready: N/N modules installed for VRCFury X`).
 2. Run the EditMode tests (`FuryPlusPlus.Editor.Tests`).
 3. Bake a large avatar three times, with every module off, with only the speed modules, and
-   with the full configuration, using `reviews/bake-snapshot.cs.txt`. Compare them with
-   `reviews/compare-bake-snapshots.py`: stock and speed must match, and the full bake may
+   with the full configuration, and compare the built avatars (skin bone arrays, blendshapes,
+   meshes, controllers and parameters): stock and speed must match, and the full bake may
    differ only by what the quality modules intend.
 4. Set `Versions.TestedVrcfury` in `Editor/Core/Versions.cs` to the VRCFury version you
    tested. If the oldest supported VRCFury changes, update `Versions.MinimumVrcfury` and
