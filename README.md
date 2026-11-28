@@ -48,7 +48,9 @@ Without the Creator Companion:
    Custom Package** instead.
 
 A manual install doesn't update itself. With online checks allowed, Fury++ tells you when
-a new release is out.
+a new release is out. To update, remove the old version first (delete the
+`Packages/com.furyplusplus.addon` folder, or remove the package in the Package Manager),
+then add the new one.
 
 ## Using it
 
