@@ -19,7 +19,20 @@ namespace FuryPlusPlus {
 
         static Bootstrap() {
             AssemblyReloadEvents.beforeAssemblyReload += Unpatch;
-            EditorApplication.delayCall += Initialize;
+            // Entering play mode with a domain reload (Unity's default) bakes the scene's avatars
+            // before the first editor tick: VRCFury's scene processor runs as the scene loads and
+            // NDMF's apply-on-play in Awake. A delayCall would install after that bake, so it would
+            // run on stock VRCFury. Install now in that case; otherwise wait a tick as usual.
+            if (!EditorApplication.isPlayingOrWillChangePlaymode) {
+                EditorApplication.delayCall += Initialize;
+                return;
+            }
+            try {
+                Initialize();
+            } catch (Exception e) {
+                Log.Warn("Could not start before the play-mode bake; starting a tick later: " + e.Message);
+                EditorApplication.delayCall += Initialize;
+            }
         }
 
         /** Also called by the settings window when the master switch is turned back on. */

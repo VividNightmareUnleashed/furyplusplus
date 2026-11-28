@@ -20,12 +20,12 @@ namespace FuryPlusPlus {
                 .Any(assembly => assembly.GetName().Name == QuickFuryAssemblyName);
 
         /**
-         * QuickFury installs its patches from an [InitializeOnLoad] delayCall that runs in the
-         * same flush as Bootstrap.Initialize, in unknown order. Unpatch now (covers a mid-session
-         * re-initialize, where QuickFury patched long ago) and again next flush — a delayCall
-         * posted during a flush runs in the following one, deterministically after QuickFury's
-         * initializer. QuickFury never re-patches until the next domain reload, where this runs
-         * again.
+         * QuickFury installs its patches from an [InitializeOnLoad] delayCall. Unpatch now (covers
+         * a mid-session re-initialize, where QuickFury patched long ago), in the next flush, and in
+         * the flush after: a delayCall posted during a flush runs in the following one, so the last
+         * removal comes after QuickFury's initializer whether Bootstrap started from a delayCall
+         * or, when entering play mode, from its static constructor. QuickFury never re-patches
+         * until the next domain reload, where this runs again.
          */
         internal static void SuppressQuickFury(Harmony harmony) {
             if (!QuickFuryPresent) return;
@@ -35,7 +35,10 @@ namespace FuryPlusPlus {
                 "disabled for this session. Remove com.quickfury.addon to stop this warning."
             );
             RemoveQuickFuryPatches(harmony);
-            EditorApplication.delayCall += () => RemoveQuickFuryPatches(harmony);
+            EditorApplication.delayCall += () => {
+                RemoveQuickFuryPatches(harmony);
+                EditorApplication.delayCall += () => RemoveQuickFuryPatches(harmony);
+            };
 
             if (!SessionState.GetBool(DialogShownKey, false)) {
                 SessionState.SetBool(DialogShownKey, true);
