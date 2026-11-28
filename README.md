@@ -16,6 +16,8 @@ options cut the same avatar from 1,176 to 956 animation clips and from 237 to 23
 bits. How much you gain depends on your avatar; avatars with many Armature Links gain the
 most.
 
+![The Fury++ settings window, with the last bake's time compared against stock VRCFury](docs/images/furyplusplus-settings.png)
+
 > **Before you install:** remove QuickFury if you have it. Fury++ replaces it, and while
 > both are installed Fury++ switches QuickFury's patches off.
 
