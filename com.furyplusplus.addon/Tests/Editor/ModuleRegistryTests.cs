@@ -35,6 +35,20 @@ namespace FuryPlusPlus.Tests.Editor {
         }
 
         [Test]
+        public void ProgressPumpCountDoesNotOutliveItsBake() {
+            var pump = ModuleRegistry.Find("progressPump");
+            var saved = ProgressPumpPatch.RepaintsThisWindow;
+            try {
+                ProgressPumpPatch.RepaintsThisWindow = 7;
+                Assert.That(pump.ReportStats(), Is.EqualTo("midPhaseRepaints=7"));
+                pump.ResetStats();
+                Assert.That(pump.ReportStats(), Is.Null);
+            } finally {
+                ProgressPumpPatch.RepaintsThisWindow = saved;
+            }
+        }
+
+        [Test]
         public void ModuleDisplayNamesAreSet() {
             foreach (var module in ModuleRegistry.All) {
                 Assert.That(module.DisplayName, Is.Not.Null.And.Not.Empty, module.Id);

@@ -32,6 +32,9 @@ namespace FuryPlusPlus {
             var pumps = ProgressPumpPatch.RepaintsThisWindow;
             return pumps > 0 ? $"midPhaseRepaints={pumps}" : null;
         }
+
+        // Without a themed window the pump never registers, so the count would outlive its bake.
+        internal override void ResetStats() => ProgressPumpPatch.RepaintsThisWindow = 0;
     }
 
     internal static class ProgressPumpPatch {

@@ -44,6 +44,21 @@ code base is much smaller. Bake output is unchanged.
   - The toggle-conversion modules check the VRCFury members they use when they install,
     and 4-bit float pairs no longer require a VRCFury method it never calls.
   - The bake cache dry run no longer records telemetry when it failed to install.
+  - Convert fade toggles to blendtrees: toggles with VRCFury's default "Transition Out is
+    reverse of Transition In" now convert. Their empty out state plays in reverse, which
+    the conversion rejected although it changes nothing.
+  - Strip no-op animation curves: a layer the strip leaves with nothing to animate is now
+    removed in play-mode and test builds too. VRCFury already removed it on upload, but kept
+    it in test builds under a "(NO VALID ANIMATIONS)" warning.
+  - Bake cache: the fingerprint taken at VRCFury's main build no longer changes on every
+    bake. VRCFury's components on the build clone serialized with new internal reference
+    ids each time, so that check could never match. Existing cache records miss once.
+  - Benchmark: the parameter passes and compressor options after VRCFury's main build now
+    stay off for the stock bake too. The recorded time was unaffected; the stock bake's
+    parameters were not.
+  - The bake report is logged once the whole preprocess chain has finished, so it includes
+    the parameter passes and compressor, and it lists stats only for modules that ran in
+    that bake. The progress bar, in-memory bake and dry run counts reset with every bake.
 - **Retired modules:** the 16 speed modules that VRCFury made unnecessary no longer appear
   in Settings: ordered path rewrite, fast Armature Link moves, blendshape binding cache and
   layer-to-tree binding index (VRCFury 1.1372.0); controller layer-list cache and

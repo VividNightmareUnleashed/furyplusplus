@@ -10,9 +10,11 @@ namespace FuryPlusPlus {
     /**
      * Strips float curves that only ever write the avatar's rest value, when EVERY writer of
      * that binding across all used controllers is such a constant. With all of them gone the
-     * property falls back to that same value (WD / the defaults layer), and VRCFury's
-     * CleanupEmptyLayers sweeps emptied clips and layers right after. Runs before that phase,
-     * on the in-memory clips; unknown rest values block stripping.
+     * property falls back to that same value (WD / the defaults layer). Runs right before
+     * VRCFury's CleanupEmptyLayers, on the in-memory clips; unknown rest values block stripping.
+     * A layer the strip leaves with only empty clips is removed here: CleanupEmptyLayers would
+     * delete it on upload but keep it in test builds as a "(NO VALID ANIMATIONS)" warning about
+     * broken paths, which does not apply.
      */
     internal sealed class NoOpCurveStripModule : Module<NoOpCurveStripModule> {
         internal override string Id => "noOpCurveStrip";
@@ -53,6 +55,16 @@ namespace FuryPlusPlus {
             ReflectionUtils.Demand(ClipCurveCompat.ControllerGetLayers, "VFController.GetLayers()");
             ReflectionUtils.Demand(ClipCurveCompat.BindingNormalize, "VFBinding.Normalize(bool)");
             ReflectionUtils.Demand(ToggleTreeCompat.GetDefaultClip, "FixWriteDefaultsService.GetDefaultClip()");
+            // Removing the layers the strip empties.
+            ReflectionUtils.Demand(ToggleTreeCompat.LayerName, "VFLayer.name");
+            ReflectionUtils.Demand(ToggleTreeCompat.LayerStateMachine, "VFLayer.stateMachine");
+            ReflectionUtils.Demand(ToggleTreeCompat.LayerHasSubMachines, "VFLayer.hasSubMachines");
+            ReflectionUtils.Demand(ToggleTreeCompat.LayerRemove, "VFLayer.Remove()");
+            ReflectionUtils.Demand(ToggleTreeCompat.IsLayerTargeted,
+                "AnimatorLayerControlOffsetService.IsLayerTargeted(VFLayer)");
+            ReflectionUtils.Demand(ToggleTreeCompat.SmStates, "VFStateMachine.states");
+            ReflectionUtils.Demand(ToggleTreeCompat.SmBehaviours, "VFStateMachine.behaviours");
+            ReflectionUtils.Demand(ToggleTreeCompat.StateBehaviours, "VFState.behaviours");
         }
 
         internal static void Run() {
@@ -101,7 +113,7 @@ namespace FuryPlusPlus {
             // Never proxies or the defaults clip. SetCurves marks a clip changed-from-source, so a
             // clip that keeps all its curves stays untouched and can still alias its user asset.
             var strippedCurves = 0;
-            var touchedClips = 0;
+            var touchedClips = new HashSet<object>();
             var examples = new List<string>();
             var byClip = candidates
                 .Where(candidate => !blocked.Contains(ClipCurveCompat.Normalize(candidate.Binding, true))
@@ -121,15 +133,66 @@ namespace FuryPlusPlus {
                 }
                 ClipCurveCompat.SetCurves(group.Key, batch);
                 strippedCurves += removals.Count;
-                touchedClips++;
+                touchedClips.Add(group.Key);
             }
 
+            var removedLayers = RemoveEmptiedLayers(controllersService, touchedClips);
             if (strippedCurves > 0) {
-                Log.Info($"Stripped {strippedCurves} no-op curve(s) from {touchedClips} clip(s) " +
-                         $"(all writers were resting-value constants). e.g. {string.Join("; ", examples)}");
+                Log.Info($"Stripped {strippedCurves} no-op curve(s) from {touchedClips.Count} clip(s) " +
+                         $"(all writers were resting-value constants)" +
+                         (removedLayers.Count > 0
+                             ? $" and removed {removedLayers.Count} layer(s) left with nothing to animate " +
+                               $"({string.Join(", ", removedLayers)})"
+                             : "") +
+                         $". e.g. {string.Join("; ", examples)}");
             }
             LastStrippedCurves = strippedCurves;
-            LastStats = strippedCurves == 0 ? null : $"curves={strippedCurves} clips={touchedClips}";
+            LastStats = strippedCurves == 0
+                ? null
+                : $"curves={strippedCurves} clips={touchedClips.Count}"
+                  + (removedLayers.Count > 0 ? $" emptiedLayers={removedLayers.Count}" : "");
+        }
+
+        /**
+         * Removes the layers whose clips the strip emptied and that hold nothing else: no
+         * behaviours, no sub-machines, no proxy clips, and no Animator Layer Control aimed at
+         * them. Such a layer writes nothing, the same verdict CleanupEmptyLayers reaches next.
+         */
+        private static List<string> RemoveEmptiedLayers(object controllersService, HashSet<object> touchedClips) {
+            var removed = new List<string>();
+            if (touchedClips.Count == 0) return removed;
+            var layerControl = BuildPhaseHooks.GetService("VF.Service.AnimatorLayerControlOffsetService");
+            if (layerControl == null) return removed;
+            foreach (var controller in ClipCurveCompat.UsedControllers(controllersService)) {
+                var layers = ((IEnumerable)ClipCurveCompat.ControllerGetLayers.Invoke(controller, null))
+                    .Cast<object>().ToList();
+                foreach (var layer in layers) {
+                    if (!IsEmptiedByStrip(controller, layer, touchedClips, layerControl)) continue;
+                    removed.Add((string)ToggleTreeCompat.LayerName.GetValue(layer));
+                    ReflectionUtils.InvokeUnwrapped(ToggleTreeCompat.LayerRemove, layer, null);
+                }
+            }
+            return removed;
+        }
+
+        private static bool IsEmptiedByStrip(object controller, object layer, HashSet<object> touchedClips,
+            object layerControl) {
+            var machine = ToggleTreeCompat.LayerStateMachine.GetValue(layer);
+            if (machine == null || (bool)ToggleTreeCompat.LayerHasSubMachines.GetValue(layer)) return false;
+            if (ToggleConversionRuntime.CountOf(ToggleTreeCompat.SmBehaviours, machine) != 0) return false;
+            if (ToggleConversionRuntime.StatesOf(machine)
+                .Any(state => ToggleConversionRuntime.CountOf(ToggleTreeCompat.StateBehaviours, state) != 0)) {
+                return false;
+            }
+            if ((bool)ReflectionUtils.InvokeUnwrapped(ToggleTreeCompat.IsLayerTargeted, layerControl,
+                    new[] { layer })) return false;
+            var selection = Array.CreateInstance(ToggleTreeCompat.LayerType, 1);
+            selection.SetValue(layer, 0);
+            var clips = ((IEnumerable)ClipCurveCompat.ControllerGetClips.Invoke(controller, new object[] { selection }))
+                .Cast<object>().ToList();
+            return clips.Count > 0
+                   && clips.Any(touchedClips.Contains)
+                   && clips.All(clip => !ClipCurveCompat.IsProxyClip(clip) && ClipCurveCompat.AllCurvesOf(clip).Length == 0);
         }
 
         internal static IEnumerable<object> AdditiveClipsFrom(object controller) {

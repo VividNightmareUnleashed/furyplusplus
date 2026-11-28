@@ -51,6 +51,17 @@ namespace FuryPlusPlus {
                 finalizer: new HarmonyMethod(typeof(BakeCacheDryRunModule), nameof(RunMainFinalizer)));
             BakeChainAnchor.EnsureInstalled(harmony);
             BakeChainAnchor.Register(Telemetry);
+            BakeChainAnchor.OuterChainStarting -= MarkChainStale;
+            BakeChainAnchor.OuterChainStarting += MarkChainStale;
+        }
+
+        private static void MarkChainStale() => ChainLedger.MarkStale();
+
+        // Called as VRCFury's build starts. Inside a preprocess chain the chain anchor has already
+        // judged this bake; outside one its tally belongs to an earlier bake. The main-build
+        // ledger goes stale in RunMainPrefix, which does not depend on prefix order.
+        internal override void ResetStats() {
+            if (!BakeChainAnchor.InChain) ChainLedger.MarkStale();
         }
 
         internal override string ReportStats() {
@@ -70,6 +81,7 @@ namespace FuryPlusPlus {
 
         private static void RunMainPrefix(object __0) {
             RunMainLedger.Abandon();
+            RunMainLedger.MarkStale();
             if (!ModuleRegistry.IsOn(Instance) || !Application.isPlaying) return;
             try {
                 // Never touch a maybe-upload: a resolution failure assumes uploading.
@@ -108,7 +120,12 @@ namespace FuryPlusPlus {
             /** Tallies from the last bake compared against a previous record. */
             internal (int Hits, int Misses)? Tally { get; private set; }
 
-            internal string Describe() => Tally.HasValue
+            /** Tally comes from the current bake; the bake report shows nothing else. */
+            private bool evaluatedThisBake;
+
+            internal void MarkStale() => evaluatedThisBake = false;
+
+            internal string Describe() => Tally.HasValue && evaluatedThisBake
                 ? $"{name}: wouldHit={Tally.Value.Hits} wouldMiss={Tally.Value.Misses}"
                 : null;
 
@@ -180,6 +197,7 @@ namespace FuryPlusPlus {
                 Log.Info($"Bake cache ({label}): {verdict} ({timing}; " +
                          $"tally {record.wouldHit} hit / {record.wouldMiss} miss).{note}");
                 Tally = (record.wouldHit, record.wouldMiss);
+                evaluatedThisBake = true;
                 pending = record;
             }
 

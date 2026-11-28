@@ -70,6 +70,22 @@ namespace FuryPlusPlus {
             }
         }
 
+        /**
+         * True from the end of a benchmark's measured VRCFury build to the end of that avatar's
+         * preprocess chain. The passes after VRCFury's main build (the post-build parameter passes,
+         * VRCFury's parameter compressor) read module switches after the benchmark flag is cleared,
+         * so this keeps them stock as well. BenchmarkTailPass ends it; the next VRCFury build and
+         * a delayCall end it too when a chain stops early.
+         */
+        internal static bool StockTailActive { get; private set; }
+
+        internal static void BeginStockTail() {
+            StockTailActive = true;
+            EditorApplication.delayCall += EndStockTail;
+        }
+
+        internal static void EndStockTail() => StockTailActive = false;
+
         internal static Record? LastBake => ReadPrefs(LastKey);
 
         internal static Record? StockBaseline {

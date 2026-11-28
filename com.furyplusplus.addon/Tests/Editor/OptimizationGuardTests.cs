@@ -143,6 +143,20 @@ namespace FuryPlusPlus.Tests.Editor {
             Assert.That(ToggleConversionRuntime.HasDefaultPlayback(state), Is.False);
         }
 
+        /** VRCFury plays a reversed fade's empty Out state at speed -1; only the fade pass may vouch for it. */
+        [Test]
+        public void PlaybackOverridesPassOnlyForStatesTheCallerVouchesFor() {
+            ToggleTreeCompat.EnsureResolved();
+            if (ToggleTreeCompat.StateSpeed == null) Assert.Ignore("VRCFury state model unavailable.");
+            var state = FormatterServices.GetUninitializedObject(ToggleTreeCompat.StateSpeed.DeclaringType);
+            ToggleTreeCompat.StateSpeed.SetValue(state, -1f);
+            Assert.That(ToggleConversionRuntime.PlaybackAllowed(state, null), Is.False);
+            Assert.That(ToggleConversionRuntime.PlaybackAllowed(state, _ => false), Is.False);
+            Assert.That(ToggleConversionRuntime.PlaybackAllowed(state, _ => true), Is.True);
+            ToggleTreeCompat.StateSpeed.SetValue(state, 1f);
+            Assert.That(ToggleConversionRuntime.PlaybackAllowed(state, null), Is.True);
+        }
+
         [Test]
         public void DynamicsOutputCannotBeNarrowedEvenWhenAMenuAlsoWritesIt() {
             var parameter = new VRCExpressionParameters.Parameter {

@@ -57,6 +57,12 @@ namespace FuryPlusPlus {
 
         internal override string ReportStats() => lastStats;
 
+        // Edit-mode and upload bakes skip nothing; they must not show the last play-mode bake's count.
+        internal override void ResetStats() {
+            lastStats = null;
+            lastSkippedWrites = 0;
+        }
+
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             return lastSkippedWrites > 0
                 ? ($"{Count(lastSkippedWrites, "disk write")} skipped last bake", lastStats)

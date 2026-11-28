@@ -101,5 +101,27 @@ namespace FuryPlusPlus.Tests.Editor {
             Assert.That(BakeFingerprint.IsTransientPath(
                 "Packages/com.furyplusplus.bakecache/Snapshots/x/container-000.asset"), Is.False);
         }
+
+        /** Unity renumbers [SerializeReference] ids on every clone; VRCFury stores each feature that way. */
+        [Test]
+        public void ManagedReferenceIdsDoNotChangeTheFingerprint() {
+            const string original =
+                "{\"content\":{\"rid\":708256541642588222},\"references\":{\"version\":2,\"RefIds\":[" +
+                "{\"rid\":708256541642588222,\"type\":{\"class\":\"Toggle\"}}," +
+                "{\"rid\":708256541642588230,\"type\":{\"class\":\"State\"}}]},\"unset\":{\"rid\":-2}}";
+            var clone = original.Replace("708256541642588222", "708256541642588299")
+                .Replace("708256541642588230", "708256541642588301");
+            var normalized = BakeFingerprint.NormalizeManagedReferenceIds(original);
+            Assert.That(BakeFingerprint.NormalizeManagedReferenceIds(clone), Is.EqualTo(normalized));
+            StringAssert.Contains("\"rid\":-2", normalized, "Unity's null marker is not an id");
+            StringAssert.DoesNotContain("708256541642588222", normalized);
+
+            // Which field points at which reference still counts.
+            var repointed = original.Replace("\"content\":{\"rid\":708256541642588222}",
+                "\"content\":{\"rid\":708256541642588230}");
+            Assert.That(BakeFingerprint.NormalizeManagedReferenceIds(repointed), Is.Not.EqualTo(normalized));
+            Assert.That(BakeFingerprint.NormalizeManagedReferenceIds("{\"m_Enabled\":true}"),
+                Is.EqualTo("{\"m_Enabled\":true}"));
+        }
     }
 }

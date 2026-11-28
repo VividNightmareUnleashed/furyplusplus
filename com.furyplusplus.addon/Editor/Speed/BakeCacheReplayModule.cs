@@ -54,7 +54,8 @@ namespace FuryPlusPlus {
         private static string SavedSecondsText => savedSeconds.ToString("0.0", CultureInfo.InvariantCulture);
 
         internal override string ReportStats() =>
-            replays == 0 ? null : "replays=" + replays + " savedSeconds=" + SavedSecondsText;
+            // A replayed bake skips VRCFury and so writes no report: these are session totals.
+            replays == 0 ? null : "replaysThisSession=" + replays + " savedSeconds=" + SavedSecondsText;
 
         internal override (string Text, string Tooltip)? ReportGain(Estimators.Result? analysis) {
             return replays > 0

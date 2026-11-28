@@ -126,10 +126,10 @@ namespace FuryPlusPlus {
                 case null: return 0;
                 case ICollection typed: return typed.Count;
                 default: {
-                    var count = 0;
-                    foreach (var unused in (IEnumerable)collection) count++;
-                    return count;
-                }
+                        var count = 0;
+                        foreach (var unused in (IEnumerable)collection) count++;
+                        return count;
+                    }
             }
         }
 
@@ -161,7 +161,8 @@ namespace FuryPlusPlus {
          * additive, not targeted by an Animator Layer Control, no sub-machines, behaviours or
          * any-state transitions, and every state at default playback.
          */
-        internal static bool IsPlainLayer(object layer, object machine, object layerControl) {
+        internal static bool IsPlainLayer(object layer, object machine, object layerControl,
+            Func<object, bool> playbackIrrelevant = null) {
             if (machine == null || ToggleTreeCompat.LayerMask.GetValue(layer) != null) return false;
             if (!Mathf.Approximately((float)ToggleTreeCompat.LayerWeight.GetValue(layer), 1f)) return false;
             if ((AnimatorLayerBlendingMode)ToggleTreeCompat.LayerBlendingMode.GetValue(layer)
@@ -173,12 +174,22 @@ namespace FuryPlusPlus {
                 || CountOf(ToggleTreeCompat.SmBehaviours, machine) != 0) return false;
             return StatesOf(machine).All(state => state != null
                                                   && CountOf(ToggleTreeCompat.StateBehaviours, state) == 0
-                                                  && HasDefaultPlayback(state));
+                                                  && PlaybackAllowed(state, playbackIrrelevant));
+        }
+
+        /**
+         * Default playback, or a state the caller vouches for: one whose playback settings cannot
+         * change what it writes (see ToggleFadePass for the empty In/Out states).
+         */
+        internal static bool PlaybackAllowed(object state, Func<object, bool> playbackIrrelevant) {
+            return HasDefaultPlayback(state) || (playbackIrrelevant != null && playbackIrrelevant(state));
         }
 
         /** IsPlainLayer for a toggle layer, minus the defaults layer and rotation bindings. */
-        internal static bool PassesCommonLayerGuards(Snapshot snapshot, Entry entry) {
-            if (entry.IsDefaultLayer || !IsPlainLayer(entry.VfLayer, entry.StateMachine, snapshot.LayerControl)) {
+        internal static bool PassesCommonLayerGuards(Snapshot snapshot, Entry entry,
+            Func<object, bool> playbackIrrelevant = null) {
+            if (entry.IsDefaultLayer
+                || !IsPlainLayer(entry.VfLayer, entry.StateMachine, snapshot.LayerControl, playbackIrrelevant)) {
                 return false;
             }
             // Rotations behave differently inside blend trees (stock guard). The index is

@@ -41,6 +41,8 @@ namespace FuryPlusPlus {
         private static readonly Regex InstanceRef = new Regex("\\{\"instanceID\":(-?\\d+)\\}");
         private static readonly Regex GuidRef = new Regex(
             "\\{\"fileID\":(-?\\d+),\"guid\":\"([0-9a-f]{32})\",\"type\":\\d+\\}");
+        // Non-negative only: -1 and -2 are Unity's "unset" and "null" markers and stay as they are.
+        private static readonly Regex ManagedReferenceId = new Regex("\"rid\":(\\d+)");
 
         internal static Result Compute(GameObject avatar, string dumpPrefix) {
             var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -179,6 +181,7 @@ namespace FuryPlusPlus {
                     } catch {
                         json = "unserializable";
                     }
+                    json = NormalizeManagedReferenceIds(json);
                     json = InstanceRef.Replace(json, match => StabilizeReference(long.Parse(match.Groups[1].Value)));
                     // Persisted references serialize as fileID+guid: real assets join the asset hash.
                     json = GuidRef.Replace(json, match => {
@@ -213,6 +216,22 @@ namespace FuryPlusPlus {
 
         /** Play-mode initiators append "(Clone)" to the avatar root. */
         internal static string NormalizeAvatarName(string name) => name.Replace("(Clone)", "").Trim();
+
+        /**
+         * [SerializeReference] ids are reassigned whenever Unity clones an object, so every
+         * VRCFury component on a cloned avatar serialized differently on each bake. Within one
+         * component's JSON they are renumbered by first appearance, which keeps which field
+         * points at which reference while dropping the per-clone numbers.
+         */
+        internal static string NormalizeManagedReferenceIds(string json) {
+            if (json == null || json.IndexOf("\"rid\":", StringComparison.Ordinal) < 0) return json;
+            var ordinals = new Dictionary<string, int>(StringComparer.Ordinal);
+            return ManagedReferenceId.Replace(json, match => {
+                var id = match.Groups[1].Value;
+                if (!ordinals.TryGetValue(id, out var ordinal)) ordinals[id] = ordinal = ordinals.Count;
+                return "\"rid\":\"ref" + ordinal + "\"";
+            });
+        }
 
         /** Cache identity of an avatar: scene and normalized root name. */
         internal static string AvatarKey(GameObject avatar) =>

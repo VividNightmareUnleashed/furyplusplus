@@ -49,6 +49,12 @@ namespace FuryPlusPlus {
         /** Non-null only inside an outermost eligible call. */
         private static ChainState state;
 
+        /** Inside any preprocess chain, eligible or not. */
+        internal static bool InChain => chainDepth > 0;
+
+        /** Every outermost preprocess call, before any eligibility check: per-bake state resets here. */
+        internal static event Action OuterChainStarting;
+
         /** Idempotent; every consuming module calls it from Install (fail-closed). */
         internal static void EnsureInstalled(Harmony harmony) {
             if (installed) return;
@@ -97,6 +103,11 @@ namespace FuryPlusPlus {
         private static bool ChainPrefix(GameObject __0, ref bool __result) {
             if (chainDepth++ != 0) return true;
             state = null;
+            try {
+                OuterChainStarting?.Invoke();
+            } catch {
+                // per-bake bookkeeping only
+            }
             var active = Participants.FindAll(participant => participant.Enabled);
             if (active.Count == 0 || !Application.isPlaying) return true;
 

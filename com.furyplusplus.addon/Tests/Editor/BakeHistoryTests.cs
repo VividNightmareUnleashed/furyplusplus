@@ -62,6 +62,37 @@ namespace FuryPlusPlus.Tests.Editor {
             }
         }
 
+        /** The passes after VRCFury's main build (parameter passes, compressor) belong to the benchmark too. */
+        [Test]
+        public void StockTailKeepsModulesOffUntilTheChainEnds() {
+            var profiling = ProfilingModule.Instance;
+            if (profiling == null || !ModuleRegistry.IsActive(profiling)
+                || !Settings.IsModuleEnabled(profiling)) {
+                Assert.Ignore("Profiling module not installed/enabled in this editor session.");
+            }
+            var hadFlag = BakeHistory.BenchmarkPending;
+            try {
+                // As at the end of the measured build: the one-shot flag is already cleared.
+                BakeHistory.BenchmarkPending = false;
+                BakeHistory.BeginStockTail();
+                Assert.That(Settings.IsModuleEnabled(profiling), Is.True);
+                foreach (var module in ModuleRegistry.All) {
+                    if (module is ProfilingModule) continue;
+                    Assert.That(Settings.IsModuleEnabled(module), Is.False,
+                        $"{module.Id} must stay disabled for the rest of the benchmark's preprocess chain");
+                }
+                BakeHistory.EndStockTail();
+                foreach (var module in ModuleRegistry.All) {
+                    Assert.That(Settings.IsModuleEnabled(module),
+                        Is.EqualTo(Settings.MasterEnabled && Settings.GetModulePref(module)),
+                        $"{module.Id} must follow its own switch once the chain is over");
+                }
+            } finally {
+                BakeHistory.EndStockTail();
+                BakeHistory.BenchmarkPending = hadFlag;
+            }
+        }
+
         [Test]
         public void StockBakeGoesToFileAndDoesNotOverwriteLastBake() {
             var file = TempBaselinePath();

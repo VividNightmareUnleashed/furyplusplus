@@ -67,7 +67,10 @@ namespace FuryPlusPlus {
          * can finish the benchmark and clear the flag; otherwise the flag would disable every bake.
          */
         private static bool BenchmarkForcesOff(Module module) {
-            if (module is ProfilingModule || !BakeHistory.BenchmarkPending) return false;
+            if (module is ProfilingModule) return false;
+            // The measured build is over; the rest of its preprocess chain stays stock too.
+            if (BakeHistory.StockTailActive) return true;
+            if (!BakeHistory.BenchmarkPending) return false;
             var profiling = ProfilingModule.Instance;
             return profiling != null && ModuleRegistry.IsActive(profiling) && GetModulePref(profiling);
         }

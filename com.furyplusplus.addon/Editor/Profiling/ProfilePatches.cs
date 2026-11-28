@@ -36,6 +36,11 @@ namespace FuryPlusPlus {
         private static long runStarted;
         private static bool stockRun;
         private static string runAvatar;
+        // The report waits for the end of the preprocess chain: the parameter passes and VRCFury's
+        // compressor run after the main build and only then have their stats.
+        private static bool reportPending;
+        private static long pendingElapsed;
+        private static Exception pendingException;
 
         internal static void Install(Harmony harmony, VrcfuryCompat targets) {
             harmonyInstance = harmony;
@@ -105,6 +110,10 @@ namespace FuryPlusPlus {
         };
 
         private static void RunPrefix(object __0) {
+            // A new VRCFury build: an earlier avatar's chain is over. Its stats are already reset,
+            // so its report is logged as it stood at the end of its main build.
+            FlushPendingReport(rebuild: false);
+            BakeHistory.EndStockTail();
             var module = ProfilingModule.Instance;
             if (module == null || !module.Enabled) {
                 active = false;
@@ -131,8 +140,12 @@ namespace FuryPlusPlus {
 
             var elapsed = Stopwatch.GetTimestamp() - runStarted;
             active = false;
-            // One-shot: the benchmark flag survives exactly one measured bake, pass or fail.
-            if (stockRun) BakeHistory.BenchmarkPending = false;
+            // One-shot: the benchmark flag survives exactly one measured bake, pass or fail. The
+            // passes after VRCFury's main build still belong to this bake and stay stock.
+            if (stockRun) {
+                BakeHistory.BenchmarkPending = false;
+                BakeHistory.BeginStockTail();
+            }
             if (__exception == null) {
                 try {
                     BakeHistory.RecordBake(
@@ -141,9 +154,29 @@ namespace FuryPlusPlus {
                     // History is cosmetic; recording must never break a bake.
                 }
             }
+            pendingElapsed = elapsed;
+            pendingException = __exception;
             FuryPlusPlusProfilerApi.SetLastReport(BuildReport(elapsed, __exception));
-            UnityEngine.Debug.Log(FuryPlusPlusProfilerApi.LastReport);
+            if (!reportPending) {
+                reportPending = true;
+                // BakeChainEndPass logs it at the end of the chain; this covers a chain that stops early.
+                EditorApplication.delayCall += () => FlushPendingReport(rebuild: true);
+            }
             return __exception;
+        }
+
+        /** Logs the pending report, first rebuilt with the stats of the passes after the main build. */
+        internal static void FlushPendingReport(bool rebuild) {
+            if (!reportPending) return;
+            reportPending = false;
+            if (rebuild) {
+                try {
+                    FuryPlusPlusProfilerApi.SetLastReport(BuildReport(pendingElapsed, pendingException));
+                } catch {
+                    // Keep the report built at the end of VRCFury's main build.
+                }
+            }
+            UnityEngine.Debug.Log(FuryPlusPlusProfilerApi.LastReport);
         }
 
         /**
@@ -265,7 +298,9 @@ namespace FuryPlusPlus {
                 AppendAggregates(builder, Methods, 80);
             }
 
+            // Only modules that ran in this bake: an off module's stats belong to an earlier one.
             foreach (var module in ModuleRegistry.All) {
+                if (!ModuleRegistry.IsOn(module)) continue;
                 string stats = null;
                 try {
                     stats = module.ReportStats();
@@ -303,6 +338,21 @@ namespace FuryPlusPlus {
 
         internal static double ToMilliseconds(long ticks) {
             return ticks * 1000.0 / Stopwatch.Frequency;
+        }
+    }
+
+    /**
+     * The last callback of the preprocess chain, after VRCFury's parameter compressor
+     * (int.MaxValue - 100): the bake report gains the stats of everything that ran after
+     * VRCFury's main build and is logged, and a benchmark's stock tail ends.
+     */
+    internal sealed class BakeChainEndPass : GuardedPreprocessorPass {
+        public override int callbackOrder => int.MaxValue;
+
+        protected override bool Run(UnityEngine.GameObject avatarObject) {
+            ProfilePatches.FlushPendingReport(rebuild: true);
+            BakeHistory.EndStockTail();
+            return true;
         }
     }
 

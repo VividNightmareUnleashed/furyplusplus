@@ -91,7 +91,13 @@ namespace FuryPlusPlus {
             var machine = entry.StateMachine;
             if (machine == null) return null;
             var states = StatesOf(machine);
-            if (states.Count != 4 || !PassesCommonLayerGuards(snapshot, entry)) return null;
+            // VRCFury's default "Transition Out is reverse of Transition In" plays the Out state at
+            // speed -1. On an empty state that only leaves by instant, exit-time-free transitions,
+            // playback settings change nothing, so they must not reject the layer.
+            bool PlaybackIrrelevant(object state) =>
+                !MotionHasValidBinding(snapshot, MotionOf(state))
+                && TransitionsOf(state).All(transition => !HasExitTime(transition));
+            if (states.Count != 4 || !PassesCommonLayerGuards(snapshot, entry, PlaybackIrrelevant)) return null;
 
             // Off is the effective entry state. Default-on toggles make On the default state and
             // add one unconditional entry transition to Off (ToggleBuilder shape).
