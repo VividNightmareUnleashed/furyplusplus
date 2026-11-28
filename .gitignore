@@ -13,3 +13,7 @@
 *.user
 Thumbs.db
 .DS_Store
+
+# Release note drafts and validation notes stay local; the notes are published on each GitHub release.
+/release-notes-*.md
+/VALIDATION-*.md
