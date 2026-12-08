@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "blocked": [
+    {
+      "vrcfuryFrom": "1.1521.0",
+      "reason": "VRCFury 1.1521.0 rewrote its Blendshape Optimizer, and Fury++ 1.5.0 and older would replace it with the older version. Fury++ build changes stay off with this VRCFury until a Fury++ update supports it."
+    }
+  ]
+}

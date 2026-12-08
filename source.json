@@ -1,0 +1,18 @@
+{
+  "name": "FuryPlusPlus",
+  "id": "com.furyplusplus",
+  "url": "https://vividnightmareunleashed.github.io/furyplusplus/index.json",
+  "author": {
+    "name": "vividnightmare",
+    "url": "https://vividnightmare.com",
+    "email": ""
+  },
+  "description": "Your beloved VRCFury play mode / upload bake process, up to 7x faster. Plus other optimisations.",
+  "infoLink": {
+    "text": "Website",
+    "url": "https://vividnightmare.com/#furypp"
+  },
+  "githubRepos": [
+    "VividNightmareUnleashed/furyplusplus"
+  ]
+}
